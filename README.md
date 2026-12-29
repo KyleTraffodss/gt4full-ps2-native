@@ -1,0 +1,7 @@
+# PS2 ARM64 compatibility toolkit
+
+An experimental generic static-recompilation and compatibility toolkit for authored or legally provided PS2 software. It is not a port of any commercial game.
+
+Current status: see CHECKPOINT.md. Synthetic fixture acceptance, ARM64 execution, platform services, save compatibility, and performance are separate gates. No game binaries, BIOS, assets, soundtrack, personal saves or signing keys are included.
+
+Baseline: Python 3, `python -m unittest discover -s tests -v`. Android build instructions will be documented when the pinned toolchain is integrated.

@@ -68,3 +68,11 @@ execution or retail boot claim. Both code spans currently share one
 generated C++ function. A useful next test would put caller and callee
 in independent translation units while preserving register state, delay
 slots, fault PCs and the common instruction budget.
+
+## Measured outcome
+
+Source a928c3d160316c60776bd50bdf32f4dcf6548a9f passed both host
+and physical ARM64 checks including app restart. The mapped report was
+8924 bytes in every run. The initial and restarted processes produced
+distinct receipts. See [checkpoint](../CHECKPOINT.md) for all report
+hashes, monitored temperature range, regression skips and scope.

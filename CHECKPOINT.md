@@ -259,3 +259,54 @@ authored fixtures to the W13 corpus. Generation produced 155 translations
 and 48 explicit rejections. Standalone native parser tests passed 126
 v1 and 266 v2 cases. Five focused Python startup tests passed. All exited
 0. Full build and device evidence follow separately.
+
+### W14 pinned host
+
+Source a928c3d160316c60776bd50bdf32f4dcf6548a9f. Python regression
+ran 179 tests, 177 passed and two Windows symlink tests skipped due
+to unavailable privileges (errno 22), exit 0. The pinned host build
+verified all 221 Git blobs and passed the independent x86_64 oracle
+for 203 fixture states, exit 0. These comprise 107 successful runs,
+48 intentional faults and 48 rejections. All 25 synthetic frames
+matched the pixel oracle across 16000 pixels. The legacy 192-row
+digest stayed pinned. The W13 and W14 boot actions were deterministic
+across two invocations each.
+
+| Output | Bytes | SHA-256 |
+|---|---:|---|
+| W13 boot | 8919 | ccf4838ab5a143be8aa51217ce82e157fb78e96845cdc7ae0c21b78ae5276eea |
+| W14 mapped boot | 8924 | a91369c7bdaa00150713dc9e1f4476737de54583f52c022f4bfd77f75992abd1 |
+| Partition 0 | 856013 | 5fcabe0552637498cb505caa678f0fc77af6feb38f4408b74b0733e2b7b5b97e |
+| Partition 1 | 856061 | 604377491446fb055b5ffa930fe2fb19f28736e32120848f85cf655df9d62668 |
+| Partition 2 | 98045 | d2047e81cbd00977072b0f495dca0c6bfd60672c7050e06f456fa00d01a84a92 |
+
+### W14 Android build and first run
+
+Android build and ABI verification exited 0. Debug 0.14.0 (14) for
+arm64-v8a verified with apksigner v3. SHA-256 of the local and installed
+APK matched fe675fb1057347bed58e7f362f93bb9aa6d8505abf2ed530ccb8d9d157ad74ed.
+Native library SHA-256 was 9c9faab4aba788a3fd23cef040985d7470dc9c1dcd351089aa43a684ca51ca7e.
+The same debug package was updated in place without clearing its data.
+
+The monitored physical driver exited 0. Both standalone reports and
+all three partitions matched the five pinned outputs above byte for byte.
+The handset oracle passed 203 states and the separate HLE check passed
+46 assertions. A single PSS sample was 69959 KiB. No sustained render
+or FPS measurement was attempted.
+
+### W14 cold replay and receipt audit
+
+Cold replay exited 0 after stopping and relaunching the project app.
+The W13 report again completed in 16 steps. The W14 mapped guest took
+17 steps, returned 42 and restored SP to 0x241000 and RA to 0x300000.
+Both cold outputs matched their host and first-run counterparts exactly.
+All seven checked receipts had independent run IDs. Re-reading the
+private synthetic slot verified its bytes and the frame at X=11.
+The final offline receipt and state audit exited 0. During installation,
+live tests and cold replay 132 battery samples ranged from 39.0 to
+39.6 C. Android reported LIGHT and SEVERE. Tests were short operations
+under the one-shot gate. No retail media or personal save was opened.
+
+W14 PASS covers only the authored segmented boot, test corpus, HLE
+and synthetic replay above. Retail boot, retail save compatibility,
+completion and 1080p gameplay performance remain unverified.

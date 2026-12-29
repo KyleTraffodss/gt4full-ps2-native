@@ -301,8 +301,10 @@ class Adversarial(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaises(ValueError):build.strict_json(raw)
 
     def test_fixture_count_bound_accepts_current_corpus_and_rejects_excess(self):
-        self.assertEqual(build.MAX_FIXTURES,192)
+        self.assertEqual(build.MAX_FIXTURES,384)
         self.assertEqual(aot.MAX_FIXTURES,build.MAX_FIXTURES)
+        self.assertEqual((build.SHARD_FIXTURES,build.LEGACY_FIXTURES,build.MAX_REPORT_BYTES),
+                         (96,192,2*1024*1024))
         source=ROOT/"fixtures/aot"
         count=len(list(source.glob("*.json")))
         self.assertGreater(count,128)
@@ -337,7 +339,7 @@ class Adversarial(unittest.TestCase):
             self.assertIn("ValueError: bad fixture manifest",a.stderr)
             self.assertFalse(report.exists())
             self.assertFalse(cpp.exists())
-            # A directory with 193 unique tiny valid fixtures must reject
+            # A directory with 385 unique tiny valid fixtures must reject
             # before writing any new ELF, also invalidating the old manifest.
             for i in range(build.MAX_FIXTURES+1):
                 ident=f"excess_{i}"
@@ -349,6 +351,109 @@ class Adversarial(unittest.TestCase):
             self.assertFalse(report.exists())
             self.assertFalse(cpp.exists())
             self.assertEqual(len(list(out.glob("*.elf"))),count)
+
+    def test_shard_limits_and_emitted_order(self):
+        # Values published by the authored fixture format are all ASCII. This
+        # upper bound intentionally grants longer fault labels (128 vs actual
+        # fixed diagnostic vocabulary) and maximal u32 PC/steps.
+        approx_row={"id":"x"*64,"status":"rejected","regs":["f"*16]*32,
+                    "memory_hex":"ff"*4096,"fault_pc":2**32-1,
+                    "fault":"X"*128,"steps":2**32-1}
+        row_bytes=len(json.dumps(approx_row,separators=(",",":")).encode("ascii"))
+        def report_bound(count):
+            return len('{"fixtures":[]}')+count*row_bytes+(count-1)
+        self.assertLess(report_bound(build.SHARD_FIXTURES),build.MAX_REPORT_BYTES)
+        self.assertLess(report_bound(build.LEGACY_FIXTURES),build.MAX_REPORT_BYTES)
+        self.assertGreater(report_bound(build.MAX_FIXTURES),build.MAX_REPORT_BYTES)
+        # Every permitted manifest entry, including optional mode, maximal ID
+        # and fixed-width hexadecimal registers/digests, fits MAX_JSON.
+        entries=[]
+        for i in range(build.MAX_FIXTURES):
+            ident=f"F{i:03d}"+"x"*60
+            entries.append({"id":ident,"elf":ident+".elf","elf_sha256":"f"*64,
+                            "source_sha256":"f"*64,"initial_regs":["f"*16]*32,
+                            "bridge_mode":build.BRIDGE_MODE})
+        manifest={"schema":build.SCHEMA,"fixture_count":len(entries),"fixtures":entries}
+        self.assertLessEqual(len(build.json_bytes(manifest)),build.MAX_JSON)
+        self.assertEqual(build.MAX_TOTAL_WORDS,65536)
+        self.assertEqual(build.MAX_WORDS,16384)
+        for count in (1,95,96,97,191,192,193,288,289,384):
+            with self.subTest(count=count):
+                lines=aot.emit_report_api(count)
+                self.assertEqual([line for line in lines if line.startswith("&run_")],
+                                 [f"&run_{i}," for i in range(count)])
+                self.assertIn(f"constexpr unsigned fixture_total={count}u;",lines)
+                self.assertIn("constexpr unsigned shard_size=96u;",lines)
+                self.assertIn("constexpr unsigned legacy_count_limit=192u;",lines)
+                self.assertIn("constexpr std::string::size_type report_byte_limit=2097152u;",lines)
+                self.assertIn("return (fixture_total+shard_size-1u)/shard_size;",lines)
+                self.assertLess(lines.index("if(index>=ps2_aot_shard_count())return nullptr;"),
+                                lines.index("const unsigned begin=index*shard_size;"))
+                self.assertIn("const unsigned end=begin+shard_size<fixture_total?begin+shard_size:fixture_total;",lines)
+                self.assertIn("if(fixture_total>legacy_count_limit)return nullptr;",lines)
+                self.assertIn("const auto row=fixture_runs[i]();",lines)
+                self.assertIn("row.size()>report_byte_limit-trailing-report_buffer.size()){", "\n".join(lines))
+                self.assertEqual(lines.count("thread_local std::string report_buffer;"),1)
+                self.assertNotIn("static const std::string","\n".join(lines))
+        for count in (0,-1,True,1.5,385):
+            with self.subTest(count=count),self.assertRaises(ValueError):
+                aot.emit_report_api(count)
+
+    def test_shard_expanded_synthetic_manifest_and_word_budget(self):
+        with tempfile.TemporaryDirectory(prefix="w10-shards-") as tmp:
+            tmp=Path(tmp);src=tmp/"fixtures";src.mkdir();out=tmp/"generated"
+            def run(script,*args):
+                return subprocess.run([sys.executable,"-B",str(ROOT/"tools"/script),*map(str,args)],
+                                      capture_output=True,text=True,timeout=120)
+            def translate(target):
+                return run("aot_translate.py","--input-dir",target,"--out",target)
+            for i in range(build.MAX_FIXTURES):
+                ident=f"private_test_{i:03d}"
+                (src/f"{ident}.json").write_text(json.dumps({"id":ident,
+                    "words":["03e00008","00000000"]}),encoding="utf-8")
+            built=run("build_aot_fixture.py","--fixtures",src,"--out",out)
+            self.assertEqual(built.returncode,0,built.stderr)
+            mp=out/"fixture_manifest.json";raw=mp.read_bytes();manifest=json.loads(raw)
+            self.assertEqual(manifest["fixture_count"],384)
+            self.assertLessEqual(len(raw),build.MAX_JSON)
+            # Both over-legacy count and four-shard bound accepted by real tools.
+            for count in (193,384):
+                partial={**manifest,"fixture_count":count,"fixtures":manifest["fixtures"][:count]}
+                mp.write_bytes(build.json_bytes(partial))
+                translated=translate(out)
+                self.assertEqual(translated.returncode,0,translated.stderr)
+                report=json.loads((out/"translation_manifest.json").read_text())["fixtures"]
+                self.assertEqual([row["id"] for row in report],
+                                 [row["id"] for row in partial["fixtures"]])
+                cpp=(out/"aot_suite.cpp").read_text()
+                self.assertIn(f"constexpr unsigned fixture_total={count}u;",cpp)
+                self.assertEqual(cpp.count("&run_"),count)
+                self.assertIn("if(fixture_total>legacy_count_limit)return nullptr;",cpp)
+            # The total instruction cap is independent of row count.
+            # Use rejected opcode words to exercise actual parser counts with
+            # small emitted source, without any native compiler or input file.
+            words=[0x0000000c]*build.MAX_WORDS
+            over=tmp/"over";over.mkdir();entries=[]
+            for i in range(5):
+                ident=f"over_{i}";elf=build.make_elf(words,b"")
+                (over/f"{ident}.elf").write_bytes(elf)
+                entries.append({"id":ident,"elf":ident+".elf","elf_sha256":build.sha(elf),
+                                "source_sha256":"a"*64,"initial_regs":["0"*16]*32})
+            (over/"fixture_manifest.json").write_bytes(build.json_bytes(
+                {"schema":build.SCHEMA,"fixture_count":5,"fixtures":entries}))
+            rejected=translate(over)
+            self.assertNotEqual(rejected.returncode,0)
+            self.assertIn("total instruction budget exceeded",rejected.stderr)
+            self.assertFalse((over/"translation_manifest.json").exists())
+            self.assertFalse((over/"aot_suite.cpp").exists())
+            authored=tmp/"over_authored";authored.mkdir()
+            for row in entries:
+                (authored/(row["id"]+".json")).write_text(json.dumps({"id":row["id"],"words":words}))
+            failed=run("build_aot_fixture.py","--fixtures",authored,"--out",tmp/"over_output")
+            self.assertNotEqual(failed.returncode,0)
+            self.assertIn("total instruction budget exceeded",failed.stderr)
+            self.assertFalse((tmp/"over_output"/"fixture_manifest.json").exists())
+            self.assertEqual(list((tmp/"over_output").glob("*.elf")),[])
 
     def test_generation_determinism_and_stale_lifecycle(self):
         # TempDirectory is an owned test artifact; no project generated/ inputs are changed.

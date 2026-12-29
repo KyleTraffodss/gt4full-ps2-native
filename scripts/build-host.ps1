@@ -127,26 +127,19 @@ print("pinned snapshot blobs verified:",len(expected))
         if($LASTEXITCODE -ne 0 -or ($headers -join ' ') -notmatch 'IMAGE_FILE_MACHINE_AMD64'){throw 'Host binary is not verified AMD64 PE/COFF.'}
         $headers | Set-Content -LiteralPath (Join-Path $out 'native-pe-headers.txt') -Encoding utf8
         $result=Join-Path $out 'native-report.json'
-        $stderr=Join-Path $out 'native-stderr.txt'
-        # Preserve exact stdout bytes and exit code; no PowerShell redirection/re-encoding.
-        $runCode=@"
-import pathlib,subprocess,sys
-exe,report,err=sys.argv[1:]
-r=subprocess.run([exe],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=60,check=False)
-if len(r.stdout)>4*1024*1024 or len(r.stderr)>1024*1024: raise SystemExit("native output budget exceeded")
-with open(report,"xb") as f: f.write(r.stdout)
-with open(err,"xb") as f: f.write(r.stderr)
-print("native exit:",r.returncode,"stdout bytes:",len(r.stdout),"stderr bytes:",len(r.stderr))
-sys.exit(r.returncode)
-"@
-        Run 'python' @('-B','-c',$runCode,$exe,$result,$stderr)
-        Run 'python' @('-B','tests/test_aot_fixtures.py','--result',$result)
+        Run 'python' @('-B','tests/test_aot_fixtures.py','--native',$exe)
+        $legacyHash=$null
+        if(Test-Path -LiteralPath $result){
+            Run 'python' @('-B','tests/test_aot_fixtures.py','--result',$result)
+            $legacyHash=(Get-FileHash -LiteralPath $result -Algorithm SHA256).Hash
+        }
         $evidence=[ordered]@{
             revision=$Revision; target=$triple; executableMachine='AMD64 PE/COFF';
             snapshotSHA256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash;
             generatedSourceSHA256=(Get-FileHash -LiteralPath $generated -Algorithm SHA256).Hash;
             executableSHA256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash;
-            reportSHA256=(Get-FileHash -LiteralPath $result -Algorithm SHA256).Hash;
+            reportSHA256=$legacyHash;
+            shardManifestSHA256=(Get-FileHash -LiteralPath (Join-Path $out 'shards.json') -Algorithm SHA256).Hash;
             semanticOracle='PASS'; nativeExecution='PASS on Windows x86_64'; arm64Execution='NOT ESTABLISHED BY HOST TEST'; titleCompatibility='NOT TESTED'
         }
         $evidence | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $out 'host-evidence.json') -Encoding utf8

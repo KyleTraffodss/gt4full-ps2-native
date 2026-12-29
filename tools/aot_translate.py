@@ -5,7 +5,7 @@ import json
 import re
 import struct
 from pathlib import Path
-from build_aot_fixture import strict_json, bounded_read, plain, invalidate, atomic_write, json_bytes, MAX_FIXTURES, MAX_JSON, MAX_TOTAL_WORDS, valid_ident, BRIDGE_MODE, bridge_mode
+from build_aot_fixture import strict_json, bounded_read, plain, invalidate, atomic_write, json_bytes, MAX_FIXTURES, SHARD_FIXTURES, LEGACY_FIXTURES, MAX_REPORT_BYTES, MAX_JSON, MAX_TOTAL_WORDS, valid_ident, BRIDGE_MODE, bridge_mode
 
 TEXT=0x00100000
 DATA=0x00200000
@@ -224,6 +224,61 @@ def emit(id,idx,words,regs,data,mode=None):
         lines=[f"std::string run_{idx}(){{"]+setup+[f"s.pc={e.pc}u;",f'return record("{id}",s,"rejected","{e.reason}");','}']
         return "\n".join(lines),{"id":id,"status":"rejected","fault_pc":e.pc,"word":f"{e.word:08x}","fault":e.reason}
 
+def emit_report_api(count):
+    """Emit bounded report selection, preserving the legacy row schema/order."""
+    if type(count) is not int or not 0<count<=MAX_FIXTURES:
+        raise ValueError("invalid report fixture count")
+    # Static table references already translated native functions. Index selection
+    # is a harness-only dispatch; no guest words or dynamic instruction decoder.
+    lines=[
+        "using FixtureRun=std::string(*)();",
+        f"constexpr unsigned fixture_total={count}u;",
+        f"constexpr unsigned shard_size={SHARD_FIXTURES}u;",
+        f"constexpr unsigned legacy_count_limit={LEGACY_FIXTURES}u;",
+        f"constexpr std::string::size_type report_byte_limit={MAX_REPORT_BYTES}u;",
+        "constexpr FixtureRun fixture_runs[]={",
+    ]
+    lines += [f"&run_{i}," for i in range(count)]
+    lines += [
+        "};",
+        "static_assert(sizeof(fixture_runs)/sizeof(fixture_runs[0])==fixture_total);",
+        # Exactly one reusable report buffer per thread, not one per shard.
+        # Caller must copy before another shard/legacy report call on this thread.
+        "thread_local std::string report_buffer;",
+        "const char* run_fixture_range(unsigned begin,unsigned end){",
+        'report_buffer.assign("{\\"fixtures\\":[");',
+        "for(unsigned i=begin;i<end;++i){",
+        "const auto row=fixture_runs[i]();",
+        # Include optional separator + closing bracket/brace in the byte guard.
+        "const std::string::size_type trailing=(i==begin?2u:3u);",
+        "if(row.empty()||report_buffer.size()>report_byte_limit-trailing||",
+        "   row.size()>report_byte_limit-trailing-report_buffer.size()){",
+        "  report_buffer.clear();return nullptr;",
+        "}",
+        "if(i!=begin)report_buffer+=',';",
+        "report_buffer+=row;",
+        "}",
+        'report_buffer+="]}";return report_buffer.c_str();',
+        "}",
+        "} // namespace",
+        'extern "C" unsigned ps2_aot_shard_count(){',
+        "return (fixture_total+shard_size-1u)/shard_size;",
+        "}",
+        'extern "C" const char* ps2_aot_run_shard(unsigned index){',
+        # Check before multiplication so an invalid large index cannot wrap.
+        "if(index>=ps2_aot_shard_count())return nullptr;",
+        "const unsigned begin=index*shard_size;",
+        "const unsigned end=begin+shard_size<fixture_total?begin+shard_size:fixture_total;",
+        "return run_fixture_range(begin,end);",
+        "}",
+        'extern "C" const char* ps2_aot_run_suite(){',
+        # Legacy all-fixture reports remain byte-identical up to 192 rows.
+        "if(fixture_total>legacy_count_limit)return nullptr;",
+        "return run_fixture_range(0u,fixture_total);",
+        "}",
+    ]
+    return lines
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--input-dir",type=Path,required=True);p.add_argument("--out",type=Path,required=True)
@@ -257,9 +312,7 @@ def main():
         cpp,entry=emit(ident,i,words,regs,data,mode)
         if mode is not None: entry["bridge_mode"]=mode
         source.append(cpp);report.append({**entry,"elf_sha256":f["elf_sha256"]})
-    source+=["} // namespace", 'extern "C" const char* ps2_aot_run_suite(){', 'static const std::string out=[](){std::string j="{\\"fixtures\\":[";']
-    for i in range(len(report)):source.append(('j+=",";' if i else "")+f"j+=run_{i}();")
-    source+=['j+="]}";return j;}();return out.c_str();','}']
+    source+=emit_report_api(len(report))
     a.out.mkdir(exist_ok=True,parents=True)
     payload=("\n".join(source)+"\n").encode("utf-8")
     atomic_write(a.out/"aot_suite.cpp",payload)

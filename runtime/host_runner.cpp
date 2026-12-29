@@ -2,14 +2,34 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <limits>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
 #endif
 
 extern "C" const char* ps2_aot_run_suite();
+extern "C" unsigned ps2_aot_shard_count();
+extern "C" const char* ps2_aot_run_shard(unsigned index);
 
-int main() {
+namespace {
+// Canonical unsigned decimal only: no sign, whitespace, leading zeros,
+// alternate bases, partial consumption, or arithmetic wrap.
+bool parse_index(const char* text, unsigned& index) {
+    if (*text == '\0' || (*text == '0' && text[1] != '\0')) return false;
+    unsigned value = 0;
+    for (const char* p = text; *p; ++p) {
+        if (*p < '0' || *p > '9') return false;
+        const unsigned digit = static_cast<unsigned>(*p - '0');
+        if (value > (std::numeric_limits<unsigned>::max() - digit) / 10u) return false;
+        value = value * 10u + digit;
+    }
+    index = value;
+    return true;
+}
+} // namespace
+
+int main(int argc, char** argv) {
 #ifdef _WIN32
     if (_setmode(_fileno(stdout), _O_BINARY) == -1) {
         std::fputs("Unable to set stdout binary mode\n", stderr);
@@ -17,12 +37,46 @@ int main() {
     }
 #endif
     try {
-        const char* const json = ps2_aot_run_suite();
+        // The report count is metadata only; it does not run any guest fixture.
+        if (argc == 2 && std::strcmp(argv[1], "--shard-count") == 0) {
+            if (std::printf("%u\n", ps2_aot_shard_count()) < 0 || std::fflush(stdout) != 0) {
+                std::fputs("Failed to write native AOT shard count\n", stderr);
+                return 3;
+            }
+            return 0;
+        }
+        const char* json = nullptr;
+        if (argc == 1) {
+            json = ps2_aot_run_suite();
+            if (json == nullptr) {
+                std::fputs("Native AOT legacy suite unavailable; use --shard INDEX\n", stderr);
+                return 2;
+            }
+        } else if (argc == 3 && std::strcmp(argv[1], "--shard") == 0) {
+            unsigned index = 0;
+            if (!parse_index(argv[2], index)) {
+                std::fputs("Invalid AOT shard index (canonical unsigned decimal required)\n", stderr);
+                return 2;
+            }
+            if (index >= ps2_aot_shard_count()) {
+                std::fputs("Native AOT shard index out of range\n", stderr);
+                return 2;
+            }
+            json = ps2_aot_run_shard(index);
+        } else {
+            std::fputs("Usage: ps2kit-host [--shard-count | --shard INDEX]\n", stderr);
+            return 2;
+        }
         if (json == nullptr) {
-            std::fputs("Native AOT suite returned null\n", stderr);
+            std::fputs("Native AOT shard returned null\n", stderr);
             return 2;
         }
         const std::size_t count = std::strlen(json);
+        constexpr std::size_t max_report_bytes = 2u * 1024u * 1024u;
+        if (count == 0 || count > max_report_bytes) {
+            std::fputs("Native AOT report exceeds 2 MiB or is empty\n", stderr);
+            return 2;
+        }
         if (std::fwrite(json, 1, count, stdout) != count || std::fflush(stdout) != 0) {
             std::fputs("Failed to write native AOT suite output\n", stderr);
             return 3;

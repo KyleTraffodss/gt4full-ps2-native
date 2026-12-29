@@ -4,4 +4,4 @@ An experimental generic static-recompilation and compatibility toolkit for autho
 
 Current status: see CHECKPOINT.md. Synthetic fixture acceptance, ARM64 execution, platform services, save compatibility, and performance are separate gates. No game binaries, BIOS, assets, soundtrack, personal saves or signing keys are included.
 
-Baseline: Python 3, `python -m unittest discover -s tests -v`. Android build instructions will be documented when the pinned toolchain is integrated.
+Baseline: Python 3, `python -m unittest discover -s tests -v`. See [build instructions](BUILD.md), [partition and raster checks](docs/W10_INTEGRATION.md) and [read-only card scope](docs/W10_MEMORY_CARD_FAT.md).

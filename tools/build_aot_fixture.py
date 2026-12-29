@@ -25,9 +25,12 @@ def bridge_mode(obj):
     return value
 
 MAX_WORDS = 16384
-# Shared builder/translator count budget. Even 192 maximum-width fixture
-# result rows fit under the existing 2 MiB Android/device report cap.
-MAX_FIXTURES = 192
+# Shared fixture-generation count and report budgets; total suite size is
+# distinct from the per-report size. Never emit an unbounded aggregate.
+MAX_FIXTURES = 384
+SHARD_FIXTURES = 96
+LEGACY_FIXTURES = 192
+MAX_REPORT_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_WORDS = 65536
 MAX_JSON = 1024 * 1024
 

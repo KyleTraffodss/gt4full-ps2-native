@@ -1,5 +1,7 @@
 """Independent hand-derived fixture oracle; does not import production translator."""
 import argparse
+import hashlib
+import subprocess
 import json
 import unittest
 from collections import Counter
@@ -64,6 +66,8 @@ def verify_result(result):
         actual[r["id"]]=r
     if actual.keys()!=corpus.keys():
         raise AssertionError(f"missing {corpus.keys()-actual.keys()}, extra {actual.keys()-corpus.keys()}")
+    if list(actual)!=list(corpus):
+        raise AssertionError("reordered fixture IDs")
     for name,f in corpus.items():
         r,e=actual[name],f["expected"]
         for key in ("status","fault","fault_pc"):
@@ -81,6 +85,71 @@ def verify_result(result):
         if bytes.fromhex(r["memory_hex"])!=mem:
             raise AssertionError(f"{name}: memory differs")
     return len(actual)
+
+def unique_fields(pairs):
+    obj=dict(pairs)
+    if len(obj)!=len(pairs):
+        raise ValueError("duplicate JSON field")
+    return obj
+
+
+def verify_shards(parts, legacy=None):
+    """Check ordered, complete, bounded reports and the full expected state."""
+    names=list(load_corpus())
+    if not 0<len(names)<=384 or len(parts)!=(len(names)+95)//96:
+        raise AssertionError("wrong partition count")
+    rows=[]
+    for i,raw in enumerate(parts):
+        if not 0<len(raw)<=2097152:
+            raise AssertionError("partition byte budget")
+        parsed=json.loads(raw.decode("ascii"),object_pairs_hook=unique_fields)
+        if set(parsed)!={"fixtures"} or not isinstance(parsed["fixtures"],list):
+            raise AssertionError("partition schema")
+        group=parsed["fixtures"]
+        if [r["id"] for r in group]!=names[96*i:96*i+96]:
+            raise AssertionError("wrong partition IDs or order")
+        rows.extend(group)
+    if legacy is not None:
+        if len(names)>192 or not 0<len(legacy)<=2097152:
+            raise AssertionError("legacy report outside bounds")
+        prefix=b'{"fixtures":['
+        if any(not r.startswith(prefix) or not r.endswith(b"]}") for r in parts):
+            raise AssertionError("noncanonical envelope")
+        if prefix+b",".join(r[len(prefix):-2] for r in parts)+b"]}"!=legacy:
+            raise AssertionError("partition bytes differ from legacy")
+    return verify_result({"fixtures":rows})
+
+
+def native_shards(exe, out):
+    def run(*args, code=0):
+        r=subprocess.run([str(exe), *args], capture_output=True, timeout=60)
+        if r.returncode!=code or (code and (r.stdout or not r.stderr)) or (not code and r.stderr):
+            raise AssertionError(f"unexpected native result for {args}: {r.returncode}")
+        return r.stdout
+    count=(FIXTURE_COUNT+95)//96
+    if run("--shard-count")!=f"{count}\n".encode():
+        raise AssertionError("incorrect shard count")
+    for index in ("", "00", " 1", "-1", "+1", "0x0", "1z", str(count), "4294967295", "4294967296"):
+        run("--shard", index, code=2)
+    run("--shard",code=2)
+    run("--shard-count","1",code=2)
+    parts=[run("--shard",str(i)) for i in range(count)]
+    legacy=run(code=0 if FIXTURE_COUNT<=192 else 2) or None
+    total=verify_shards(parts,legacy)
+    if legacy is not None:
+        (out/"native-report.json").write_bytes(legacy)
+    manifest=[]
+    for i,raw in enumerate(parts):
+        digest=hashlib.sha256(raw).hexdigest()
+        target=out/f"fixture-results-shard-{i}.json"
+        target.write_bytes(raw)
+        if target.read_bytes()!=raw or hashlib.sha256(run("--shard",str(i))).hexdigest()!=digest:
+            raise AssertionError("nonrepeatable shard")
+        manifest.append(dict(index=i,bytes=len(raw),sha256=digest))
+    (out/"shards.json").write_text(json.dumps(manifest,indent=2))
+    print(manifest)
+    return total
+
 
 class FixtureTests(unittest.TestCase):
     def test_corpus(self):
@@ -697,6 +766,28 @@ class FixtureTests(unittest.TestCase):
             rows.append(row)
         return rows
 
+    def test_partition_integrity(self):
+        rows=self.oracle_rows()
+        def pack(group):
+            return json.dumps({"fixtures":group},separators=(",",":")).encode()
+        parts=[pack(rows[i:i+96]) for i in range(0,len(rows),96)]
+        legacy=pack(rows) if len(rows)<=192 else None
+        self.assertEqual(verify_shards(parts,legacy),len(rows))
+        for bad in (parts[:-1],parts[::-1],parts+[parts[0]],
+                    [parts[0]]*len(parts),[pack(rows[:95])]+parts[1:],
+                    [pack(rows[:97])]+parts[1:],[pack(rows[:96][::-1])]+parts[1:],
+                    [b" " * 2097153]+parts[1:]):
+            with self.assertRaises(AssertionError):
+                verify_shards(bad)
+        with self.assertRaises(ValueError):
+            verify_shards([b'{"fixtures":[],'+parts[0][1:]]+parts[1:])
+        rows[96]["memory_hex"]="ff"*4096
+        with self.assertRaises(AssertionError):
+            verify_shards([parts[0],pack(rows[96:192])]+parts[2:])
+        if legacy:
+            with self.assertRaises(AssertionError):
+                verify_shards(parts,legacy+b"\n")
+
     def test_checker_rejects_mutations(self):
         rows=self.oracle_rows()
         self.assertEqual(verify_result({"fixtures":rows}),FIXTURE_COUNT)
@@ -809,10 +900,12 @@ class FixtureTests(unittest.TestCase):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--result",type=Path,required=True)
+    group=parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--result",type=Path)
+    group.add_argument("--native",type=Path)
     args=parser.parse_args()
     try:
-        count=verify_result(json.loads(args.result.read_text(encoding="utf-8-sig")))
+        count=native_shards(args.native,args.native.parent) if args.native else verify_result(json.loads(args.result.read_text(encoding="utf-8-sig"),object_pairs_hook=unique_fields))
     except (AssertionError,ValueError,KeyError,OSError,TypeError) as e:
         parser.exit(1,f"FAIL: {e}\n")
     print(f"PASS: {count} actual fixture states matched independent expected outcomes")

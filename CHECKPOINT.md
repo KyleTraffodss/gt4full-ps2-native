@@ -99,3 +99,15 @@ W4 additional physical SAF result: external restricted PSU export of an independ
 - Exact pinned host archive 211 entries, 203/203 selected Git blobs verified byte-identical. Native x86_64 execution exit 0, 192/192 actual fixture states match (102 OK including deliberately typed HLE/GIF error returns, 43 runtime faults, 47 static rejects). Report 1712060 bytes SHA256 f99c8e30ae49be7fbb431892c04978b63c9aa877a4a798679fd3147f2a53834e; 145 translated. 101 unused-variable/label warnings, no compile errors. The fixture-only opt-in genuinely calls linked HLE/GIF native modules at runtime; not a commercial PS2 execution environment.
 - Android local signed debug 0.9.0 versionCode9 build exit0; arm64-v8a ELF64 machine183 and v3/debug gates PASS. APK SHA256 8e69b5884a91a8e6d5788f8f9cf0a1b487db89e2382ebb727757627e92dbc256; lib 6057928 bytes SHA256 758748e15992d47b6d8c29472b3aff2a340aae12c428331d296042bcda83fa33. Local artifact build-tools/android-20261229-191711-593/ps2kit-arm64-debug.apk.
 - No physical installation/execution, FPS, GT4 boot or real save claims. Upstream depth-base mismatch remains separate FAIL; original GS state assembly is host-only and no rasterization yet. Next gates: safe report partition before more CPU fixtures, real synthetic raster output and memory-card FAT read-only.
+
+## W10 source integration
+
+Continued the W9 worktree. Recovered the zero-byte oracle from the pinned
+W9 blob and extended its checks. Two initial assignments (raster and FAT)
+were stopped at user request before delivering changes. All subsequent
+work was solo. Partition contract, Android UI and host evidence are described
+in docs/W10_INTEGRATION.md. Bounded FAT/root tests passed 6/6 on synthetic
+inputs. Host raster passed 386 checks with 8x8 RGBA SHA-256
+bb06ee68527faba05b9182db56a0fd50e18ea71d4d2413f3a52dea863038b5a0.
+Stock depth crosscheck FAIL exit 3. Device preflight rose from LIGHT to
+SEVERE before installation. No retail or performance evidence.

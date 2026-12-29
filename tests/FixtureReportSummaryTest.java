@@ -29,6 +29,15 @@ public final class FixtureReportSummaryTest {
         require(!FixtureReportSummary.validReportSize(0),"zero bytes accepted");
         require(!FixtureReportSummary.validReportSize(Long.MAX_VALUE),"overflow accepted");
         rejects(()->s.add("overflow","ok"));
+        require(FixtureReportSummary.legacyAvailable(2)&&!FixtureReportSummary.legacyAvailable(3),"legacy");
+        require(!FixtureReportSummary.validShardCount(0)&&!FixtureReportSummary.validShardCount(5),"count");
+        require(FixtureReportSummary.validShardRows(1,3,4)&&FixtureReportSummary.validShardRows(96,0,4),"valid");
+        require(!FixtureReportSummary.validShardRows(95,0,4)&&!FixtureReportSummary.validShardRows(97,3,4),"invalid");
+        rejects(()->FixtureReportSummary.shardFileName(-1,2));
+        rejects(()->FixtureReportSummary.shardFileName(2,2));
+        FixtureReportSummary part=new FixtureReportSummary(96);
+        for(int i=0;i<96;i++)part.add("row_"+i,"ok");
+        rejects(()->part.add("extra","ok"));
         System.out.println("FixtureReportSummaryTest PASS (counts, duplicates, statuses, bounds, independent oracle distinction)");
     }
 }

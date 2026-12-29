@@ -96,6 +96,11 @@ public final class MainActivity extends Activity {
     private volatile boolean ended=false;
     private boolean libraryLoaded;
     private String libraryError;
+    private Spinner partition;
+    private int shardCount;
+    private String lastReportName="fixture-results.json";
+    private native int nativeFixtureShardCount();
+    private native String nativeRunFixtureShard(int index);
     private native String nativeRunFixtures();
     private native String nativeRunHleSelfTest();
 
@@ -163,9 +168,12 @@ public final class MainActivity extends Activity {
         // Native library preparation/report reading cannot block first layout.
         // Native and storage operations use the same serial background worker.
         worker.execute(()->{
-            boolean loaded=false;String error=null;
-            try{System.loadLibrary("ps2kit");loaded=true;}
-            catch(LinkageError|SecurityException e){error=e.toString();}
+            boolean loaded=false;String error=null;int total=0;
+            try{System.loadLibrary("ps2kit");
+                total=nativeFixtureShardCount();
+                if(!FixtureReportSummary.validShardCount(total))throw new IllegalStateException("Invalid partition count");
+                loaded=true;}
+            catch(LinkageError|RuntimeException e){error=e.toString();}
             String previous=null;
             try{
                 AtomicFile f=new AtomicFile(new File(getFilesDir(),"fixture-results.json"));
@@ -180,9 +188,19 @@ public final class MainActivity extends Activity {
                             HleReportSummary.parse(raw).text()+"\nSHA-256: "+hexSha256(raw);
                 }
             }catch(Exception invalid){previousHle="Previous HLE report not verified: "+boundedMessage(invalid);}
+            final int partitions=total;
             final boolean ready=loaded;final String why=error;final String last=previous;
             final String lastHle=previousHle;
             ui.post(()->{if(!ended){
+                if(ready){
+                    shardCount=partitions;
+                    List<String> options=new ArrayList<>();
+                    for(int i=0;i<partitions;i++)options.add("Partition "+(i+1)+" of "+partitions);
+                    if(FixtureReportSummary.legacyAvailable(partitions))options.add("Full report (legacy)");
+                    partition.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,options));
+                    int selected=state==null?0:state.getInt("partition",0);
+                    if(selected>=0&&selected<options.size())partition.setSelection(selected);
+                }
                 libraryLoaded=ready;libraryError=why;libraryLoading=false;
                 report.setText(last!=null?last:(ready?"READY - native library loaded; fixtures not run.":"FAIL - native library unavailable: "+why));
                 hleReport.setText(lastHle!=null?lastHle:(ready?"READY - HLE self-test not run.":"FAIL - native library unavailable."));
@@ -196,6 +214,7 @@ public final class MainActivity extends Activity {
     private void buildCpuPage(LinearLayout layout){
         layout.addView(label("AOT CPU test",21));
         layout.addView(label("Authored synthetic fixtures only. Not GT4, not a playable PS2 runtime. App results need independent expected-state verification.",14));
+        partition=new Spinner(this);partition.setContentDescription("Fixture partition");layout.addView(partition);
         run=new Button(this);run.setText("Run native fixtures");layout.addView(run);run.setOnClickListener(v->runNative());run.setEnabled(false);
         report=label("Preparing native library in background.",14);
         report.setTextIsSelectable(true);report.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);layout.addView(report);
@@ -511,6 +530,7 @@ public final class MainActivity extends Activity {
     private void updateControls(){
         boolean blocked=operationBusy();
         for(Button b:storageButtons)b.setEnabled(!blocked);
+        partition.setEnabled(libraryLoaded&&!libraryLoading&&!blocked);
         run.setEnabled(libraryLoaded&&!libraryLoading&&!blocked);
         runHle.setEnabled(libraryLoaded&&!libraryLoading&&!blocked);
         exportReport.setEnabled(sharedTree!=null&&!blocked);
@@ -663,6 +683,9 @@ public final class MainActivity extends Activity {
         return result.toByteArray();
     }
     private static String describeReport(byte[] raw) throws Exception{
+        return describeReport(raw,-1,0);
+    }
+    private static String describeReport(byte[] raw,int index,int total) throws Exception{
         if(!FixtureReportSummary.validReportSize(raw.length))throw new IOException("Invalid report size");
         String decoded=new String(raw,StandardCharsets.UTF_8);
         if(!java.util.Arrays.equals(decoded.getBytes(StandardCharsets.UTF_8),raw))throw new IOException("Invalid report UTF-8");
@@ -673,7 +696,10 @@ public final class MainActivity extends Activity {
         if(!(fixtures instanceof JSONArray))throw new JSONException("Missing fixtures array");
         JSONArray array=(JSONArray)fixtures;
         if(array.length()==0||array.length()>FixtureReportSummary.MAX_FIXTURES)throw new JSONException("Fixture count outside bound");
-        FixtureReportSummary counts=new FixtureReportSummary();
+        if(index>=0&&!FixtureReportSummary.validShardRows(array.length(),index,total))
+            throw new JSONException("Invalid partition length");
+        FixtureReportSummary counts=new FixtureReportSummary(index>=0?
+                FixtureReportSummary.MAX_SHARD_FIXTURES:FixtureReportSummary.MAX_FIXTURES);
         for(int i=0;i<array.length();i++){
             Object row=array.get(i);
             if(!(row instanceof JSONObject))throw new JSONException("Invalid fixture row");
@@ -688,12 +714,13 @@ public final class MainActivity extends Activity {
     private void exportLastReport(){
         if(operationBusy()||sharedTree==null){reportExportStatus.setText("Authorize gt4-native in Storage first.");return;}
         final SharedTree tree=sharedTree;
+        final String fileName=lastReportName;
         setStorageBusy(true,"Exporting last saved fixture report…");
         reportExportStatus.setText("Reading the last app-private report and writing a new JSON file in savegame.");
         worker.execute(()->{
             String outcome;
             try{
-                byte[] exact=readReport(new AtomicFile(new File(getFilesDir(),"fixture-results.json")));
+                byte[] exact=readReport(new AtomicFile(new File(getFilesDir(),fileName)));
                 // Validate the compact report schema; preserve raw bytes.
                 describeReport(exact);
                 String name=tree.exportFixtureReport(exact,MAX_FIXTURE_REPORT_BYTES);
@@ -750,47 +777,55 @@ public final class MainActivity extends Activity {
         Log.i("PS2Kit",event+" bytes="+observed+" sha256="+digest);
         return "Report saved and verified: "+observed+" bytes, SHA-256 "+digest+"\n";
     }
+    private boolean safeForTest(TextView output){
+        if(thermalMonitor!=null)thermalChanged(thermalMonitor.current());
+        if(!resumed||!windowFocused||thermalGuard.paused()||thermalGuard.status()<0||thermalGuard.status()>1){
+            output.setText("Test paused. Foreground and thermal NONE or LIGHT required. "+thermalGuard.statusName());
+            return false;
+        }
+        return true;
+    }
     private void runNative(){
-        if(operationBusy()||libraryLoading)return;
-        if(diagnostic!=null&&diagnostic.profile!=null)diagnostic.finishProfile("interrupted","Native fixture execution requested");
-        if(!libraryLoaded){report.setText("FAIL - native library missing: "+libraryError);return;}
-        nativeBusy=true;report.setText("RUNNING - native fixture call in background.");
-        reportExportStatus.setText("Waiting for current run; previous report is not current-run evidence.");
+        if(operationBusy()||libraryLoading||!libraryLoaded||!safeForTest(report))return;
+        final int selected=partition.getSelectedItemPosition(), total=shardCount;
+        final boolean legacy=selected==total&&FixtureReportSummary.legacyAvailable(total);
+        if(!legacy&&!FixtureReportSummary.validShardIndex(selected,total))return;
+        final String name=legacy?"fixture-results.json":FixtureReportSummary.shardFileName(selected,total);
+        final String label=legacy?"Full report":"Partition "+(selected+1)+" of "+total;
+        nativeBusy=true;report.setText(label+" running in background.");
+        reportExportStatus.setText("Waiting for current run.");
         updateControls();final String runId=UUID.randomUUID().toString();
         worker.execute(()->{
             String value;boolean saved=false;
-            AtomicFile output=new AtomicFile(new File(getFilesDir(),"fixture-results.json"));
+            AtomicFile output=new AtomicFile(new File(getFilesDir(),name));
+            AtomicFile hash=new AtomicFile(new File(getFilesDir(),name+".sha256.json"));
             Log.i("PS2Kit","FIXTURE_RUN_BEGIN id="+runId);
             try{
-                discardOldReport(output);
-                String nativeJson=nativeRunFixtures();
-                if(nativeJson==null||nativeJson.trim().isEmpty()){
-                    value="FAIL - native returned empty report";
-                }else{
-                    try{
-                        // Exact raw byte readback; existing saved event format.
-                        saveNativeReport(output,nativeJson);saved=true;
-                        try{value="NATIVE RETURN (compact summary)\n"+describeReport(readReport(output));}
-                        catch(Exception malformed){value="Native report saved, but summary schema validation failed: "+boundedMessage(malformed);}
-                    }catch(JSONException e){
-                        output.delete();value="FAIL - malformed native JSON: "+boundedMessage(e);
-                    }catch(IOException|NoSuchAlgorithmException|RuntimeException e){
-                        output.delete();value="FAIL - report save/verification: "+boundedMessage(e);
-                    }
+                String json=legacy?nativeRunFixtures():nativeRunFixtureShard(selected);
+                if(json==null||!FixtureReportSummary.validReportSize(json.length()))throw new IOException("Invalid report length");
+                byte[] raw=json.getBytes(StandardCharsets.UTF_8);
+                String summary=describeReport(raw,legacy?-1:selected,total);
+                if(!legacy)discardOldReport(hash);
+                saveNativeReport(output,json);
+                if(!legacy){
+                    String metadata=new JSONObject().put("index",selected).put("total",total)
+                        .put("bytes",raw.length).put("sha256",hexSha256(raw)).put("run",runId).toString();
+                    saveVerifiedJson(hash,metadata,"PARTITION_HASH_SAVED",1024);
                 }
-            }catch(IOException e){value="FAIL - report reset: "+boundedMessage(e);}
-            catch(LinkageError|RuntimeException e){value="FAIL - native fixture invocation: "+boundedMessage(e);}
+                value=label+"\n"+summary;saved=true;
+            }catch(Exception|LinkageError e){value="FAIL - "+label+" "+boundedMessage(e);}
             Log.i("PS2Kit","FIXTURE_RUN_END id="+runId+" status="+(saved?"report_saved":"failed"));
             final String result=value;final boolean reportSaved=saved;
             ui.post(()->{if(!ended){
                 report.setText(result);
-                reportExportStatus.setText(reportSaved?"Raw report saved privately. Export is optional; independent oracle pending.":"No verified current-run report available.");
+                if(reportSaved)lastReportName=name;
+                reportExportStatus.setText(reportSaved?"Verified private file "+name:"No new verified report. Export uses last saved report.");
                 nativeBusy=false;updateControls();
             }});
         });
     }
     private void runHleSelfTest(){
-        if(operationBusy()||libraryLoading)return;
+        if(operationBusy()||libraryLoading||!safeForTest(hleReport))return;
         if(diagnostic!=null&&diagnostic.profile!=null)diagnostic.finishProfile("interrupted","HLE self-test requested");
         if(!libraryLoaded){hleReport.setText("FAIL - native library missing: "+libraryError);return;}
         nativeBusy=true;hleBusy=true;hleReport.setText("RUNNING - synthetic HLE service self-test in background.");
@@ -834,6 +869,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out){
         out.putInt("page",currentPage);out.putInt("resolution",logicalResolution);
         out.putBoolean("gpu-mode",gpuMode);out.putBoolean("picker-pending",pickerPending);
+        out.putInt("partition",partition.getSelectedItemPosition());
         out.putInt("target-fps",targetFps);out.putBoolean("thermal-paused",thermalGuard.paused());
         super.onSaveInstanceState(out);
     }

@@ -236,3 +236,17 @@ unverified and outside this synthetic path.
   Driver exit 1 before battery measurement, transfer, install or launch.
   W12 remains the last physical evidence. No retail image access, game boot
   or gameplay performance result.
+
+### W13 physical verification after reconnect
+
+No subagents. Installed the same signed W13 build over the prior debug
+package and confirmed its on-device APK SHA-256. Both the initial boot
+and a fresh boot after stopping and relaunching this app produced the
+host's exact 8919 bytes, including 16 steps, return 42 and restored stack.
+All three partition receipts and both boot receipts had distinct run IDs.
+The first driver run stopped on window focus loss after two partitions
+(exit 1). The resumed driver rechecked them and completed the full
+196-state oracle and 46 HLE assertions (exit 0). One PSS reading was
+70604 KiB. Cold restart and private slot replay at X=11 passed (exit 0).
+Battery samples across the commands ranged from 39.6 to 40.2 C
+(113 readings). No retail media or sustained rendering tested.

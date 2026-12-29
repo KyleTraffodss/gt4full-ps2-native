@@ -135,3 +135,32 @@ Solo continuation. Added the A65 authored HLE input to GIF framebuffer path,
 SLLV, A66 mask and reserved cases, and a private replay slot. See
 docs/W11_HOMEBREW.md. The 195-entry suite now requires three partitions.
 The first two retain W10 byte equivalence as a mandatory host check.
+
+### W11 verified integration (source 508c6294dc1ac8e435eb0a95c5716a344ac39f60)
+
+- Python regression exit 0, 170 PASS and two Windows symlink privilege skips.
+  No subagents. Exact pinned host snapshot 210/210 blobs, x86_64 build
+  and oracle exit 0, 195/195 actual states, 147 translated, 104 OK, 43
+  intentional runtime faults, 48 explicitly rejected. There were 103
+  unused variable or label warnings. Full CLI exit 2 as required above
+  192. First two reports match W10 hashes. Third report 26748 bytes,
+  SHA-256 9795d06a546ff23e9a1ca35929fb71f47e5e95523a02b097720f783961319bf8.
+- Host 25/25 inputs, 16000/16000 RGBA pixels matched the independent
+  oracle. Center frame SHA-256 6c073deb7aec006d9c8bb512404609a288839a54771ca12fdc9f812cdaf7f34a.
+  Java slot test passed 25 positions and rejected 1800 corrupt or wrong-sized
+  values. Separate local host-to-Java replay verified all 25 actual frame
+  slots including full-byte readback, checksum and matching rerender.
+- Android 0.11.0 debug build exit 0, verified v3 signature, ELF64 AArch64
+  machine 183 and native frame and shard exports. 232 tracked Android inputs
+  rehashed, all 195 authored ELF inputs identical to the host build.
+  Generated C++ raw hashes differ due to 179 CRLF endings in the Windows
+  preamble. The complete LF-normalized contents match. The host snapshot
+  uses Git bytes and the Android build hashes actual worktree bytes.
+  APK SHA-256 3c594b6ab9e91e38796c838c83ef7d1916781b9ea980096cace8733fcda5371a.
+  Native library SHA-256 3c0c42a6fbe8d6efef140b8cef3946e29203522ddba788eeca3fc434f5c2a2b7.
+- Physical test BLOCKED. Thermal status again changed from LIGHT to SEVERE,
+  then ADB had zero transports. Neither new APK was installed. No phone
+  save, ISO or system settings changed. Device ABI execution, lifecycle
+  and sustained performance remain unverified for this build. W10 depth
+  comparison still fails. No retail boot, full UDF loading, complete GS,
+  commercial save or 1080p performance claim.

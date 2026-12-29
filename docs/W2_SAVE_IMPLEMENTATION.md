@@ -1,0 +1,32 @@
+# W2 Save Manager Implementation — measured scoped result
+
+**PASS**: Python folder-v1 compatibility fixture manager on actual Windows laptop. **NOT RUN/BLOCKED**: bare exported PS2 folder, raw .ps2, PSU, MAX, PSV, CBS, save states, Android integration, physical device, genuine GT4 save semantics/100% status. Never claim a proprietary save parser or game-native compatibility from this checkpoint.
+
+## Interface
+
+No third-party packages or downloads; Python standard library only. Use a user-selected private local store outside Git. Fixture folder contains save-manifest.json and flat payload files; no other entries are accepted. Example manifest shape (placeholder hash description only, generate exact SHA256 for real fixture):
+
+    {"format":"folder-v1","game_id":"TEST-00001","entries":[{"name":"DATA.BIN","size":5,"sha256":"<64 lowercase hexadecimal characters>"}]}
+
+Generate fixtures with tests/test_save_manager.py (make_fixture) or calculate hashes using Python hashlib. This explicit manifest is an original toolkit interchange format; it is not a claim of native PS2 card or PS2 exported-directory compatibility. Region metadata is *declared* identity only. SCUS-97328 expectation must come from separately verified local ISO, not merely the save filename. No game-specific adaptation, decryption, save manipulation, third-party save retrieval, or permission to publish private data.
+
+    python -B tools/save_manager.py inspect <fixture-dir> --expected-id TEST-00001
+    python -B tools/save_manager.py --store <private-store> import <fixture-dir> --slot A --expected-id TEST-00001
+    python -B tools/save_manager.py --store <private-store> current --slot A
+    python -B tools/save_manager.py --store <private-store> backup --slot A
+    python -B tools/save_manager.py --store <private-store> export --slot A --out <new-directory>
+    python -B tools/save_manager.py --store <private-store> restore --slot A --backup <returned-id>
+
+CLI prints JSON status, stable diagnostic, exit 0 success / 2 rejection, in_game_verified always false. Expected game ID mandatory for import; slot ID casefolded. Inspect hashes and validates each payload; normalized canonical manifest SHA256 used for generation integrity; input file bytes and timestamps are not altered. Original manifest formatting is not retained in exported manifest; payload bytes preserved. Entry metadata beyond name/size/hash not implemented.
+
+## Safety and recovery
+
+Strict folder policy: 8 MiB aggregate payload, 1024 entries, 256 KiB manifest, bounded file reads, checked expected sizes and SHA256, ASCII portable names (<=32 bytes), no traversals, aliases, reserved DOS devices, duplicated keys or names, unknown format, extra filesystem files, links/reparse points, hardlinks. File identity/size/mtime checked before/during/after reads, then input contents reread. No unsafe archive extraction. Unsupported formats explicitly fail closed. Actual file-path race hardening assumes paths are not concurrently replaced by a hostile privileged actor; Windows no portable dirfd-based race-free traversal in this implementation. Do not run with elevated privilege or untrusted concurrent access to store.
+
+Independent slots use native OS locks (msvcrt or flock) with persistent lock files. Immutable generation directories with exact payload, validated pointer and backup descriptor. Prior generation is not overwritten; imports/restores make automatic backup of prior pointer. Publication via same-directory atomic pointer replacement and file fsync; directory fsync on POSIX (Windows directory flush not portable via this implementation). Injected post-publish OSError/SaveError restores previous pointer; if rollback I/O itself fails, report RECOVERY_REQUIRED and preserve generations. No automatic deletion of accepted generations. Backups are references to immutable generations, not independent off-device disaster copies; export separately if wanted. Invalid pointer or corrupt generation is reported and not automatically reset; manual recovery from validated prior generation is a future gate. Process exit before publication leaves original pointer valid; after publication new complete generation is selected. A leftover partial temp is not promoted. Export mkdir exclusive, no existing destination overwrite; partial failed export removed in handled failure, abrupt termination may leave invalid partial output. SAF/JNI and Android guest synchronization are not implemented. Disk quota uses injected OSError errno.ENOSPC to avoid filling real disk. Actual sudden power interruption untested.
+
+## Evidence
+
+Windows Python 3.14.7, actual working directory the project checkout. Commands executed: python -B -m unittest discover -s tests -p test_save_manager.py -v. First run 24 tests exit 1: erroneous SOURCE_CHANGED in reads (fstat and path lstat report different Windows st_ctime_ns, observed via actual stat probe), resolved fingerprint using Windows birthtime when available and retained dev/ino/size/mtime. Added bounded filesystem directory enumeration. Second run 24 tests, 23 PASS and 1 skipped, exit 0, 5.086s. Final focused run: 25 tests, 24 PASS, 1 skip, exit 0, 11.258s. Actual symlink creation unavailable errno=22, skip is NOT PASS; hardlink rejected verified. Unit tests include corrupt/truncated data, oversize count/bytes, malformed and duplicate JSON fields, unsafe filename paths, missing/unknown formats, wrong region, refused reserved slot paths, two slots roundtrip and isolation, backup restore, corrupt backup/guest generation, existing export destination, same-slot lock and independent slot access, six modeled full-storage phases, initial publish rollback, restore rollback, export failure cleanup and exact source byte+mtime preservation. Real child process exits via os._exit(71) just before or after pointer publication; fresh Store opens and checks payload, verifies old or new complete generation respectively. CLI invoked via actual subprocess, verified exit 0/2 and no in-game claim.
+
+This scopes V06/V07 to folder-v1 on Windows; Android/hardware, raw/bare or compressed PS2 adapters and actual authorized GT4 save are not verified. Upcoming: verify PSU spec/independent synthetic fixture then add parser, raw card geometry/FAT/ECC with separate oracle, Android SAF/private-store implementation, explicit recovery CLI for invalid pointer and native guest coordination. No source media, save or APK downloaded or shared.

@@ -1,0 +1,9 @@
+# W2 A2 fixture oracle
+
+17 synthetic fixture files A01–A13, including split load/store alignment and mapping faults, SYS/COP1 rejection, illegal control in delay slot, invalid dynamic target, mapped little-endian stack and finite backward loop. All exact instruction words and expected results independently authored by hand from W1 design. No game media or extracted code. The corpus is data for test input and independent oracle; generator may consume only instruction words and initial state, not expected state.
+
+Initial GPR state: 32 low 64-bit scalar words, zeros except r31=0x00300000 and explicit initial_regs entries; data page 0x00200000 through 0x00200fff zero-filled and initial data_hex overlay. Expected regs subset describes changed values; all omitted registers remain exactly initialized. Expected memory_patches overlays on original initialized data; all omitted bytes must remain unchanged. Status ok/fault/rejected and exact fault and fault_pc fields match the agreed runner contract. ARM64 and host tests shall compare all 32 registers and all 4096 bytes with strict ID coverage, not a subset.
+
+Run independent schema/anchor/oracle tests: python -B -m unittest discover -s tests -p test_aot_fixtures.py -v
+Validate actual native suite JSON: python -B tests/test_aot_fixtures.py --result path/to/actual.json
+The self-check uses known expected states to exercise comparator rejection only, does not prove generated native AOT. No hardware or native execution claim until real generated outputs have been checked. A12 stack bytes at +248 = 44332211 00003000, exact caller s0 and RA, return delay restores SP. A13 branch at text+12 returns to text+8 three times including final non-taken delay. Full ABI, R5900 upper lanes, commercial coverage, and runtime exceptions remain outside claimed fixture subset.

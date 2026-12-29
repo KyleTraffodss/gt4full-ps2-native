@@ -1,0 +1,30 @@
+{
+  "id": "A06_jal_link",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x03e08021",
+    "0x0c040006",
+    "0x24040007",
+    "0x24430001",
+    "0x02000008",
+    "0x00000000",
+    "0x24820005",
+    "0x03e00008",
+    "0x24420002"
+  ],
+  "initial_regs": {},
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "16": "0x00300000",
+      "4": 7,
+      "2": 14,
+      "3": 15,
+      "31": "0x0010000c"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null
+  }
+}

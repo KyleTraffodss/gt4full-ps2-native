@@ -1,0 +1,27 @@
+{
+  "id": "A05_branch_not_taken",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x11090002",
+    "0x25080001",
+    "0x2610000a",
+    "0x26100001",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": 0,
+    "9": 1
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "8": 1,
+      "16": 11
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null
+  }
+}

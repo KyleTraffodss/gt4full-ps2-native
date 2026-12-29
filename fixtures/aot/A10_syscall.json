@@ -1,0 +1,18 @@
+{
+  "id": "A10_syscall",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x0000000c",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {},
+  "data_hex": "",
+  "expected": {
+    "status": "rejected",
+    "regs": {},
+    "memory_patches": [],
+    "fault_pc": 1048576,
+    "fault": "UNSUPPORTED_SPECIAL"
+  }
+}

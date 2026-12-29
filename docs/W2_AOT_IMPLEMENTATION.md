@@ -1,0 +1,15 @@
+# W2 A1 — Synthetic-only static AOT implementation
+
+W2 A1 source implements the W1 fixture contract. Inputs are only authored fixture JSON (words, initial registers, initial data) compiled into deterministic ELF32 MIPS RX and RW segments. The translator accepts the canonical two-segment synthetic ELF and verifies its manifest SHA-256, exact bounded layout, padding, entry, and segment flags; it does not support arbitrary commercial executable/ISO files. The fixture's expected data is never used by translator or generated runner. No commercial input has been acquired.
+
+## Usage from project root
+    python tools/build_aot_fixture.py --fixtures fixtures/aot --out generated/aot
+    python tools/aot_translate.py --input-dir generated/aot --out generated/aot
+
+Compile generated/aot/aot_suite.cpp as C++17 or later for host or Android ARM64. It is self-contained, includes static guest-state helpers from runtime/aot/runtime_preamble.inc, and exports extern "C" const char* ps2_aot_run_suite(). The pointer remains valid for process lifetime. JSON actual outcomes include id,status ('ok','fault','rejected'), 32 registers as lowercase 16-digit unsigned hex, memory_hex (4096 bytes, 8192 hex chars), fault_pc (uint32 or null), fault code (string or null), and steps.
+
+Generated code uses direct C++ labels and gotos for known static PCs; switch is only used for known native target dispatch of JR, with explicit unsupported target fault. It never fetches guest instructions at runtime or decodes guest opcode words in execution. The Python decoder handles a narrow scalar set, integer bit patterns, pre-delay condition/target capture, memory bounds/alignment, explicit r0 and 32-bit sign extension, forward/backward direct control flow. Fault signal does not write a load destination or memory. Branch targets outside the canonical text and unsupported opcode/delay-control placements cause fixture rejection. Return sentinel is an artificial authorized fixture boundary; native platform services, guest exceptions/BD/EPC, VU, GS, IOP, SPU, MMI, COP1, BIOS, dynamic code, full EE upper lanes and general PS2 ABI are not implemented. No HLE claims beyond fixture boundary.
+
+Actual W2 A1 Python syntax checks exit0. Initial materialization of 17 fixture JSONs produced 17 canonical ELF files; translation completed exit0 with 14 translated and 3 explicit rejection fixtures. Generated aot_suite.cpp size 23891 bytes, SHA256 6568719040bb9c59e7604e4a92ac91d437acf3766ce56076652cb05c0c0c527c. Actual compilation/execution, oracle comparison and Android build/device proof are parent-controlled and not yet measured by A1. Manifest re-generation may update hashes when A2 finalizes fixtures. These results do not yet claim V03 PASS.
+
+Use generated/translation_manifest.json (within generated/aot) for evidence: records fixture opcode PC/word/name for successful translations; explicit rejected PC and word for negative fixtures; manifest input, translator, runtime and generated C++ hashes. No interpreter fallback. Unsupported instruction diagnostic is intentionally categorical, not a false runtime success.

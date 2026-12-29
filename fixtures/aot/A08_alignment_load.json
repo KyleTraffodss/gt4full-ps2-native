@@ -1,0 +1,21 @@
+{
+  "id": "A08_alignment_load",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x8e080001",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "16": "0x00200000",
+    "8": "0x12345678"
+  },
+  "data_hex": "11223344",
+  "expected": {
+    "status": "fault",
+    "regs": {},
+    "memory_patches": [],
+    "fault_pc": 1048576,
+    "fault": "ALIGNMENT"
+  }
+}

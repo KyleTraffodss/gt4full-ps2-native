@@ -1,0 +1,47 @@
+{
+  "id": "A12_abi",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x27bdfff8",
+    "0xafbf0004",
+    "0xafb00000",
+    "0x24100009",
+    "0x0c04000b",
+    "0x24040007",
+    "0x8fb00000",
+    "0x8fbf0004",
+    "0x03e00008",
+    "0x27bd0008",
+    "0x00000000",
+    "0x24820005",
+    "0x03e00008",
+    "0x24420002"
+  ],
+  "initial_regs": {
+    "29": "0x00200100",
+    "16": "0x11223344",
+    "17": 17,
+    "18": 18,
+    "19": 19,
+    "20": 20,
+    "21": 21,
+    "22": 22,
+    "23": 23
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "2": 14,
+      "4": 7
+    },
+    "memory_patches": [
+      {
+        "offset": 248,
+        "hex": "4433221100003000"
+      }
+    ],
+    "fault": null,
+    "fault_pc": null
+  }
+}

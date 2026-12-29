@@ -1,0 +1,19 @@
+{
+  "id": "A11_control_delay",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x10000001",
+    "0x08040002",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {},
+  "data_hex": "",
+  "expected": {
+    "status": "rejected",
+    "regs": {},
+    "memory_patches": [],
+    "fault_pc": 1048580,
+    "fault": "CONTROL_IN_DELAY_SLOT"
+  }
+}

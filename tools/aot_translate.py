@@ -1,0 +1,158 @@
+"""Validate synthetic ELF fixtures and translate the supported MIPS subset to C++."""
+import argparse
+import hashlib
+import json
+import re
+import struct
+from pathlib import Path
+
+TEXT=0x00100000
+DATA=0x00200000
+SIZE=4096
+RETURN=0x00300000
+SCHEMA="synthetic-aot-v1"
+ROOT=Path(__file__).resolve().parents[1]
+
+def sha(data): return hashlib.sha256(data).hexdigest()
+
+def parse_elf(b):
+    if len(b)<116: raise ValueError("truncated ELF")
+    h=struct.unpack_from("<16sHHIIIIIHHHHHH",b)
+    if h[0]!=b"\x7fELF\x01\x01\x01"+bytes(9) or h[1:5]!=(2,8,1,TEXT) or h[5:]!=(52,0,0,52,32,2,0,0,0): raise ValueError("not canonical synthetic MIPS ELF32")
+    segs=[struct.unpack_from("<8I",b,52+i*32) for i in range(2)]
+    ct,co,cv,cp,cf,cm,cflags,ca=segs[0]
+    dt,do,dv,dp,df,dm,dflags,da=segs[1]
+    if (ct,co,cv,cp,cflags,ca)!=(1,4096,TEXT,TEXT,5,4096) or cf!=cm or cf%4 or not 4<=cf<=65536: raise ValueError("invalid RX segment")
+    if (dt,dv,dp,df,dm,dflags,da)!=(1,DATA,DATA,SIZE,SIZE,6,4096) or do!=(co+cf+4095)&~4095 or do+df!=len(b): raise ValueError("invalid RW segment")
+    if co+cf>do or any(b[116:co]) or any(b[co+cf:do]): raise ValueError("invalid padding or overlap")
+    return list(struct.unpack_from("<"+"I"*(cf//4),b,co)),b[do:do+df]
+
+class Reject(Exception):
+    def __init__(self,pc,word,reason):
+        self.pc=pc;self.word=word;self.reason=reason
+        super().__init__(f"{reason} pc={pc:08x} word={word:08x}")
+
+def dec(word,pc):
+    op=word>>26; rs=(word>>21)&31; rt=(word>>16)&31; rd=(word>>11)&31; sh=(word>>6)&31; fn=word&63
+    imm=word&65535; si=imm if imm<32768 else imm-65536
+    get=lambda n:f"s.get({n})"
+    a,b=get(rs),get(rt)
+    setr=lambda n,x:f"s.set({n},{x});"
+    sx32=lambda x:f"sx(u32({x}),32)"
+    err=lambda reason: (_ for _ in ()).throw(Reject(pc,word,reason))
+    if word==0: return ("nop","")
+    if op==0:
+        if fn in (0,2,3):
+            if rs: err("RESERVED_ENCODING")
+            val={0:f"u32({b})<<{sh}",2:f"u32({b})>>{sh}",3:f"sar32(u32({b}),{sh})"}[fn]
+            return (["SLL","SRL","SRA"][{0:0,2:1,3:2}[fn]],setr(rd,sx32(val)))
+        if fn==8:
+            if rt or rd or sh: err("RESERVED_ENCODING")
+            return ("JR",rs)
+        if fn in (0x21,0x23,0x24,0x25,0x26,0x27,0x2a,0x2b,0x2d,0x2f):
+            if sh: err("RESERVED_ENCODING")
+            data={
+                0x21:("ADDU",sx32(f"u32({a})+u32({b})")),0x23:("SUBU",sx32(f"u32({a})-u32({b})")),
+                0x24:("AND",f"{a}&{b}"),0x25:("OR",f"{a}|{b}"),0x26:("XOR",f"{a}^{b}"),0x27:("NOR",f"~({a}|{b})"),
+                0x2a:("SLT",f"slt({a},{b})"),0x2b:("SLTU",f"{a}<{b}"),0x2d:("DADDU",f"{a}+{b}"),0x2f:("DSUBU",f"{a}-{b}")}
+            n,v=data[fn];return n,setr(rd,v)
+        err("UNSUPPORTED_SPECIAL")
+    if op==9:return ("ADDIU",setr(rt,sx32(f"u32({a})+u32({si})")))
+    if op==0x19:return ("DADDIU",setr(rt,f"{a}+u64({si})"))
+    if op==0xf:
+        if rs:err("RESERVED_ENCODING")
+        return ("LUI",setr(rt,sx32(f"{imm}u<<16")))
+    if op in (0xc,0xd,0xe):
+        n,o={0xc:("ANDI","&"),0xd:("ORI","|"),0xe:("XORI","^")}[op]
+        return n,setr(rt,f"{a}{o}{imm}u")
+    if op in (0xa,0xb):
+        return ("SLTI" if op==0xa else "SLTIU",setr(rt,f"slt({a},u64({si}))" if op==0xa else f"{a}<u64({si})"))
+    if op in (0x20,0x21,0x23,0x24,0x25,0x27,0x37):
+        name,n,signed={0x20:("LB",1,True),0x21:("LH",2,True),0x23:("LW",4,True),0x24:("LBU",1,False),0x25:("LHU",2,False),0x27:("LWU",4,False),0x37:("LD",8,False)}[op]
+        value=f"sx(v,{n*8})" if signed else "v"
+        return name,f"{{u64 v=s.load({a}+u64({si}),{n});if(s.faulted) goto fault; {setr(rt,value)} }}"
+    if op in (0x28,0x29,0x2b,0x3f):
+        name,n={0x28:("SB",1),0x29:("SH",2),0x2b:("SW",4),0x3f:("SD",8)}[op]
+        return name,f"s.store({a}+u64({si}),{n},{b}); if(s.faulted) goto fault;"
+    if op in (4,5):return ("BEQ" if op==4 else "BNE",(rs,rt,pc+4+si*4))
+    if op in (2,3):return ("J" if op==2 else "JAL",((pc+4)&0xf0000000)|((word&0x03ffffff)<<2))
+    err("UNSUPPORTED_OPCODE")
+
+CONTROL={"J","JAL","JR","BEQ","BNE"}
+
+def emit(id,idx,words,regs,data):
+    end=TEXT+4*len(words)
+    target=lambda pc: TEXT<=pc<end and pc%4==0
+    label=lambda pc:f"L_{pc:08x}"
+    names=[]
+    # The source has explicit actual state initializers, never reads expected results.
+    setup=[f"State s;"]+[f"s.set({i},0x{v:016x}ULL);" for i,v in enumerate(regs) if v]
+    setup += [f"s.mem[{i}]={v};" for i,v in enumerate(data) if v]
+    try:
+        decoded=[dec(w,TEXT+4*i) for i,w in enumerate(words)]
+        for i,(name,arg) in enumerate(decoded):
+            pc=TEXT+4*i
+            if name in CONTROL:
+                if i+1==len(words):raise Reject(pc,words[i],"MISSING_DELAY_SLOT")
+                if decoded[i+1][0] in CONTROL:raise Reject(pc+4,words[i+1],"CONTROL_IN_DELAY_SLOT")
+                dest=arg[2] if name in {"BEQ","BNE"} else arg if name in {"J","JAL"} else None
+                if dest is not None and not target(dest):raise Reject(pc,words[i],"STATIC_TARGET_UNMAPPED")
+        lines=[f"std::string run_{idx}(){{"]+setup+["u64 indirect=0; bool taken=false;",f"goto {label(TEXT)};"]
+        def jump(pc):
+            return f"goto {label(pc)};" if target(pc) else f's.fail("FALLTHROUGH_UNMAPPED",{pc}u);goto fault;'
+        for i,(name,arg) in enumerate(decoded):
+            pc=TEXT+4*i
+            lines.append(f"{label(pc)}: if(!s.tick({pc}u))goto fault; // {name}")
+            names.append({"pc":pc,"word":f"{words[i]:08x}","op":name})
+            if name not in CONTROL:
+                lines.extend([arg,jump(pc+4)])
+                continue
+            d=decoded[i+1][1]
+            if name in ("BEQ","BNE"):
+                a,b,dest=arg; cmp="==" if name=="BEQ" else "!="
+                lines.append(f"taken=s.get({a}){cmp}s.get({b});")
+            elif name=="JR": lines.append(f"indirect=s.get({arg});")
+            elif name=="JAL":lines.append(f"s.set(31,{pc+8}u);")
+            lines.extend([f"if(!s.tick({pc+4}u))goto fault;",d])
+            if name in ("BEQ","BNE"):lines.extend(["if(taken){"+jump(dest)+"}",jump(pc+8)])
+            elif name=="JR":
+                lines.append(f"if(indirect==RET)return record(\"{id}\",s,\"ok\");")
+                lines.append("switch(indirect){")
+                lines += [f"case {p}u: goto {label(p)};" for p in range(TEXT,end,4)]
+                lines.append(f'default:s.fail("INDIRECT_TARGET_UNMAPPED",{pc}u);goto fault;}}')
+            else: lines.append(jump(arg))
+        lines += [f'fault:return record("{id}",s,"fault");','}']
+        return "\n".join(lines),{"id":id,"status":"translated","instructions":names}
+    except Reject as e:
+        lines=[f"std::string run_{idx}(){{"]+setup+[f"s.pc={e.pc}u;",f'return record("{id}",s,"rejected","{e.reason}");','}']
+        return "\n".join(lines),{"id":id,"status":"rejected","fault_pc":e.pc,"word":f"{e.word:08x}","fault":e.reason}
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--input-dir",type=Path,required=True);p.add_argument("--out",type=Path,required=True)
+    a=p.parse_args()
+    raw=(a.input_dir/"fixture_manifest.json").read_bytes();m=json.loads(raw)
+    if m.get("schema")!=SCHEMA or m.get("fixture_count")!=len(m["fixtures"]) or not m["fixtures"]:raise ValueError("bad fixture manifest")
+    preamble=(ROOT/"runtime/aot/runtime_preamble.inc").read_text(encoding="utf-8")
+    source=[preamble]; report=[]; ids=set()
+    for i,f in enumerate(m["fixtures"]):
+        ident=f["id"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",ident) or ident in ids or f["elf"]!=ident+".elf":raise ValueError("invalid fixture ID/path")
+        ids.add(ident)
+        rawelf=(a.input_dir/f["elf"]).read_bytes()
+        if sha(rawelf)!=f["elf_sha256"]:raise ValueError("fixture hash mismatch")
+        words,data=parse_elf(rawelf)
+        if len(f["initial_regs"])!=32 or not all(re.fullmatch(r"[a-f0-9]{16}",v) for v in f["initial_regs"]):raise ValueError("invalid init regs")
+        regs=[int(v,16) for v in f["initial_regs"]]
+        if regs[0]:raise ValueError("nonzero r0")
+        cpp,entry=emit(ident,i,words,regs,data)
+        source.append(cpp);report.append({**entry,"elf_sha256":f["elf_sha256"]})
+    source+=["} // namespace", 'extern "C" const char* ps2_aot_run_suite(){', 'static const std::string out=[](){std::string j="{\\"fixtures\\":[";']
+    for i in range(len(report)):source.append(('j+=",";' if i else "")+f"j+=run_{i}();")
+    source+=['j+="]}";return j;}();return out.c_str();','}']
+    a.out.mkdir(exist_ok=True,parents=True)
+    payload=("\n".join(source)+"\n").encode("utf-8")
+    (a.out/"aot_suite.cpp").write_bytes(payload)
+    (a.out/"translation_manifest.json").write_text(json.dumps({"schema":SCHEMA,"input_manifest_sha256":sha(raw),"translator_sha256":sha(Path(__file__).read_bytes()),"runtime_sha256":sha(preamble.encode()),"cpp_sha256":sha(payload),"fixtures":report},indent=2,sort_keys=True)+"\n",encoding="utf-8")
+    print(f"{len(report)} fixtures: {sum(e['status']=='translated' for e in report)} translated, {sum(e['status']=='rejected' for e in report)} rejected")
+if __name__=="__main__":main()

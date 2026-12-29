@@ -1,0 +1,30 @@
+{
+  "id": "A01_wrap_zero",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x2408ffff",
+    "0x25090001",
+    "0x24000005",
+    "0x340affff",
+    "0x3c0b8000",
+    "0x016b6021",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {},
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "8": "0xffffffffffffffff",
+      "9": 0,
+      "0": 0,
+      "10": 65535,
+      "11": "0xffffffff80000000",
+      "12": 0
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null
+  }
+}

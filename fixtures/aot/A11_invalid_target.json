@@ -1,0 +1,21 @@
+{
+  "id": "A11_invalid_target",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x01000008",
+    "0x00000000",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0x00400000"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "fault",
+    "regs": {},
+    "memory_patches": [],
+    "fault_pc": 1048576,
+    "fault": "INDIRECT_TARGET_UNMAPPED"
+  }
+}

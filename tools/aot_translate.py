@@ -118,17 +118,21 @@ def dec(word,pc):
     if op in (0x28,0x29,0x2b,0x3f):
         name,n={0x28:("SB",1),0x29:("SH",2),0x2b:("SW",4),0x3f:("SD",8)}[op]
         return name,f"s.store({a}+u64({si}),{n},{b}); if(s.faulted) goto fault;"
-    if op in (4,5):return ("BEQ" if op==4 else "BNE",(rs,rt,pc+4+si*4))
-    if op in (6,7):
+    if op in (4,5,0x14,0x15):
+        name={4:"BEQ",5:"BNE",0x14:"BEQL",0x15:"BNEL"}[op]
+        return name,(rs,rt,pc+4+si*4)
+    if op in (6,7,0x16,0x17):
         if rt:err("RESERVED_ENCODING")
-        return ("BLEZ" if op==6 else "BGTZ",(rs,rt,pc+4+si*4))
-    if op==1 and rt in (0,1):
-        return ("BLTZ" if rt==0 else "BGEZ",(rs,rt,pc+4+si*4))
-    # Other REGIMM operations (including likely/link variants) are not modeled.
+        name={6:"BLEZ",7:"BGTZ",0x16:"BLEZL",0x17:"BGTZL"}[op]
+        return name,(rs,rt,pc+4+si*4)
+    if op==1 and rt in (0,1,2,3):
+        return ("BLTZ","BGEZ","BLTZL","BGEZL")[rt],(rs,rt,pc+4+si*4)
+    # Other REGIMM operations (including link and link-likely) are not modeled.
     if op in (2,3):return ("J" if op==2 else "JAL",((pc+4)&0xf0000000)|((word&0x03ffffff)<<2))
     err("UNSUPPORTED_OPCODE")
 
-BRANCH={"BEQ","BNE","BLEZ","BGTZ","BLTZ","BGEZ"}
+LIKELY_BRANCH={"BEQL","BNEL","BLEZL","BGTZL","BLTZL","BGEZL"}
+BRANCH={"BEQ","BNE","BLEZ","BGTZ","BLTZ","BGEZ"}|LIKELY_BRANCH
 INDIRECT={"JR","JALR"}
 CONTROL={"J","JAL"}|BRANCH|INDIRECT
 
@@ -136,6 +140,8 @@ def predicate(name,rs,rt):
     a,b=f"s.get({rs})",f"s.get({rt})"
     # Compare the represented low 64-bit pattern with zero using unsigned
     # bit-based signed-less-than. No conversion to a host signed integer.
+    # Likely differs in execution of the slot, never in the predicate.
+    if name in LIKELY_BRANCH:name=name[:-1]
     return {
         "BEQ":f"{a}=={b}", "BNE":f"{a}!={b}",
         "BLEZ":f"!slt(0ULL,{a})", "BGTZ":f"slt(0ULL,{a})",
@@ -173,6 +179,9 @@ def emit(id,idx,words,regs,data):
             if name in BRANCH:
                 a,b,dest=arg
                 lines.append(f"taken={predicate(name,a,b)};")
+                # Annulment must bypass even tick(): an untaken likely branch
+                # neither observes nor faults on the delay instruction.
+                if name in LIKELY_BRANCH:lines.append("if(!taken){"+jump(pc+8)+"}")
             elif name=="JR": lines.append(f"indirect=s.get({arg}); indirect_pc={pc}u;")
             elif name=="JALR":
                 src,link=arg

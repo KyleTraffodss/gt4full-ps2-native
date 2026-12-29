@@ -1,0 +1,40 @@
+{
+  "id": "A55_alignment_annulled",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0xa20b0001",
+    "0x51000003",
+    "0xde0a0001",
+    "0x24030022",
+    "0x24040044",
+    "0x24020033",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "16": "0x0000000000200000",
+    "17": "0x0000000000201000",
+    "10": "0xfedcba9876543210",
+    "11": "0x00000000000000a5",
+    "13": "0x7fffffffffffffff",
+    "8": "0x0000000100000000"
+  },
+  "data_hex": "102030405060708090a0b0c0d0e0f000",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "2": "0x0000000000000033",
+      "3": "0x0000000000000022",
+      "4": "0x0000000000000044"
+    },
+    "memory_patches": [
+      {
+        "offset": 1,
+        "hex": "a5"
+      }
+    ],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 7
+  }
+}

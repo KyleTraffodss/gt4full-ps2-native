@@ -1,0 +1,26 @@
+{
+  "id": "A43_bltzl_positive_annul",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x24020007",
+    "0x05020001",
+    "0x00000000",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0x000000000010000c",
+    "16": "0x123456789abcdef0"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "2": "0x0000000000000007"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 4
+  }
+}

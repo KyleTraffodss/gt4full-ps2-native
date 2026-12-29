@@ -47,6 +47,112 @@ class Adversarial(unittest.TestCase):
                 self.assertEqual((m["status"],m["fault"],m["fault_pc"]),("rejected",reason,pc))
                 self.assertNotIn("s.tick(",cpp)
 
+    @staticmethod
+    def branch_word(op,rs,rt,offset):
+        return (op<<26)|(rs<<21)|(rt<<16)|(offset&0xffff)
+
+    def test_branch_likely_canonical_decode_and_predicate(self):
+        cases=[("BEQL",0x14,None),("BNEL",0x15,None),
+               ("BLEZL",0x16,0),("BGTZL",0x17,0),
+               ("BLTZL",1,2),("BGEZL",1,3)]
+        for name,op,fixed_rt in cases:
+            self.assertIn(name,aot.CONTROL)
+            self.assertIn(name,aot.LIKELY_BRANCH)
+            for rs in range(32):
+                for rt in (range(32) if fixed_rt is None else [fixed_rt]):
+                    for offset in (-32768,-1,0,1,32767):
+                        word=self.branch_word(op,rs,rt,offset)
+                        self.assertEqual(aot.dec(word,build.TEXT),
+                                         (name,(rs,rt,build.TEXT+4+4*offset)))
+            a,b="s.get(8)","s.get(9)"
+            expected={"BEQL":f"{a}=={b}","BNEL":f"{a}!={b}",
+                      "BLEZL":f"!slt(0ULL,{a})","BGTZL":f"slt(0ULL,{a})",
+                      "BLTZL":f"slt({a},0ULL)","BGEZL":f"!slt({a},0ULL)"}
+            self.assertEqual(aot.predicate(name,8,9),expected[name])
+            self.assertEqual(aot.predicate(name,8,9),aot.predicate(name[:-1],8,9))
+        for op in (0x16,0x17):
+            for rs in range(32):
+                for rt in range(1,32):
+                    word=self.branch_word(op,rs,rt,1)
+                    with self.assertRaises(aot.Reject) as caught:
+                        aot.dec(word,build.TEXT)
+                    self.assertEqual((caught.exception.reason,caught.exception.pc,caught.exception.word),
+                                     ("RESERVED_ENCODING",build.TEXT,word))
+        for rt in (16,17,18,19):
+            word=self.branch_word(1,8,rt,1)
+            with self.assertRaises(aot.Reject) as caught:aot.dec(word,build.TEXT)
+            self.assertEqual(caught.exception.reason,"UNSUPPORTED_OPCODE")
+
+    def test_branch_likely_annuls_tick_and_side_effect_before_slot(self):
+        regs=[0]*32;data=bytes(4096)
+        # Offset 2 targets pc+12; false guard skips pc+4 and enters pc+8.
+        # The slot changes rs, so comparison order is observable.
+        slot=0x25080001 # ADDIU r8,r8,1
+        cases=[(0x14,9),(0x15,9),(0x16,0),(0x17,0),(1,2),(1,3)]
+        for op,rt in cases:
+            with self.subTest(op=op,rt=rt):
+                word=self.branch_word(op,8,rt,2)
+                sequence=[word,slot,0,0x03e00008,0]
+                cpp,m=aot.emit("likely",0,sequence,regs,data)
+                self.assertEqual(m["status"],"translated")
+                self.assertIn(m["instructions"][0]["op"],aot.LIKELY_BRANCH)
+                body=cpp.split("L_00100000:")[1].split("L_00100004:")[0]
+                predicate=aot.predicate(m["instructions"][0]["op"],8,rt)
+                slot_code=aot.dec(slot,build.TEXT+4)[1]
+                self.assertEqual(body.count(slot_code),1)
+                self.assertLess(body.index("taken="+predicate),
+                                body.index("if(!taken){goto L_00100008;}"))
+                self.assertLess(body.index("if(!taken){goto L_00100008;}"),
+                                body.index("s.tick(1048580u)"))
+                self.assertLess(body.index("s.tick(1048580u)"),body.index(slot_code))
+                self.assertLess(body.index(slot_code),body.index("if(taken){goto L_0010000c;}"))
+                # A potentially faulting store is also entirely past the annul guard.
+                store=0xad090001 # SW r9,1(r8), unaligned for aligned r8
+                c,_=aot.emit("store",0,[word,store,0,0x03e00008,0],regs,data)
+                b=c.split("L_00100000:")[1].split("L_00100004:")[0]
+                self.assertLess(b.index("if(!taken)"),b.index("s.store("))
+                self.assertLess(b.index("s.store("),b.index("if(s.faulted)"))
+        # The slot is still available for a direct/indirect entry. A
+        # branch whose target equals its own slot executes the slot twice
+        # dynamically: delay context first, ordinary target context second.
+        c,m=aot.emit("same_slot",0,[self.branch_word(0x14,0,0,0),slot,0x03e00008,0],regs,data)
+        self.assertEqual(m["status"],"translated")
+        self.assertIn("if(taken){goto L_00100004;}",c)
+        self.assertIn("L_00100004: if(!s.tick(1048580u))goto fault;",c)
+        # A backward likely branch with an annulled final slot falls off the
+        # synthetic mapping at pc+8, before the slot tick.
+        c,m=aot.emit("last",0,[0,self.branch_word(0x15,0,0,-2),slot],regs,data)
+        self.assertEqual(m["status"],"translated")
+        b=c.split("L_00100004:")[1].split("L_00100008:")[0]
+        self.assertLess(b.index('if(!taken){s.fail("FALLTHROUGH_UNMAPPED",1048588u);goto fault;}'),
+                        b.index("s.tick(1048584u)"))
+        # Ordinary branch still unconditionally executes its slot.
+        c,m=aot.emit("ordinary",0,[self.branch_word(4,8,9,2),slot,0,0x03e00008,0],regs,data)
+        self.assertEqual(m["status"],"translated")
+        self.assertNotIn("if(!taken)",c)
+
+    def test_branch_likely_static_fail_closed(self):
+        regs=[0]*32;data=bytes(4096)
+        cases=[(0x14,9),(0x15,9),(0x16,0),(0x17,0),(1,2),(1,3)]
+        for op,rt in cases:
+            with self.subTest(op=op,rt=rt):
+                word=self.branch_word(op,8,rt,1)
+                unmapped=self.branch_word(op,8,rt,32767)
+                bad=[([word],"MISSING_DELAY_SLOT",build.TEXT),
+                     ([word,0x03e00008,0],"CONTROL_IN_DELAY_SLOT",build.TEXT+4),
+                     ([self.branch_word(4,0,0,1),word,0],"CONTROL_IN_DELAY_SLOT",build.TEXT+4),
+                     ([unmapped,0,0],"STATIC_TARGET_UNMAPPED",build.TEXT),
+                     ([word,0x0000000c,0],"UNSUPPORTED_SPECIAL",build.TEXT+4)]
+                for words,reason,pc in bad:
+                    cpp,m=aot.emit("bad",0,words,regs,data)
+                    self.assertEqual((m["status"],m["fault"],m["fault_pc"]),("rejected",reason,pc))
+                    self.assertNotIn("s.tick(",cpp)
+        # A branch-in-delay-slot stays rejected even if the controlling
+        # likely branch could never take with r0 != r0.
+        word=self.branch_word(0x15,0,0,1)
+        c,m=aot.emit("bad",0,[word,word,0],regs,data)
+        self.assertEqual((m["fault"],m["fault_pc"]),("CONTROL_IN_DELAY_SLOT",build.TEXT+4))
+
     def test_shared_indirect_dispatch_and_pre_delay(self):
         # Three JR sites in one function, a direct backward branch and a delay that changes rs.
         words=[0x03e00008,0x241f0000,0x03e00008,0,0x03e00008,0,0x1000fff9,0]

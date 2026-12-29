@@ -9,7 +9,7 @@ BASE = Path(__file__).resolve().parents[1] / "fixtures" / "aot"
 MASK = (1 << 64) - 1
 SENTINEL = 0x00300000
 DATA_SIZE = 4096
-FIXTURE_COUNT = 139
+FIXTURE_COUNT = 179
 
 def integer(v):
     if type(v) is int:
@@ -86,23 +86,27 @@ class FixtureTests(unittest.TestCase):
     def test_corpus(self):
         corpus=load_corpus()
         self.assertEqual(len(corpus),FIXTURE_COUNT)
-        self.assertEqual({n.split("_")[0] for n in corpus},{f"A{i:02}" for i in range(1,53)})
+        self.assertEqual({n.split("_")[0] for n in corpus},{f"A{i:02}" for i in range(1,60)})
         earlier={name for name in corpus if int(name.split("_")[0][1:])<=28}
         self.assertEqual(len(earlier),43)
         w5={name for name in corpus if 29<=int(name.split("_")[0][1:])<=44}
         self.assertEqual(len(w5),41)
         self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in w5),
-                         {"ok":18,"fault":14,"rejected":9})
+                         {"ok":19,"fault":14,"rejected":8})
         original=earlier|w5
         self.assertEqual(len(original),84)
         self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in original),
-                         {"ok":32,"fault":36,"rejected":16})
-        w7=set(corpus)-original
+                         {"ok":33,"fault":36,"rejected":15})
+        w7={name for name in corpus if 45<=int(name.split("_")[0][1:])<=52}
         self.assertEqual(len(w7),55)
         self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in w7),
                          {"ok":34,"fault":1,"rejected":20})
+        w8=set(corpus)-(original|w7)
+        self.assertEqual(len(w8),40)
+        self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in w8),
+                         {"ok":26,"fault":6,"rejected":8})
         self.assertEqual(Counter(f["expected"]["status"] for f in corpus.values()),
-                         {"ok":66,"fault":37,"rejected":36})
+                         {"ok":93,"fault":43,"rejected":43})
         legacy={name for name in corpus if int(name.split("_")[0][1:])<=13}
         self.assertEqual(legacy,{
             "A01_wrap_zero","A02_shift_compare","A03_load_store",
@@ -120,9 +124,10 @@ class FixtureTests(unittest.TestCase):
                     steps=f["expected"]["steps"]
                     self.assertIs(type(steps),int)
                     # W5 includes an intentionally exercised backward branch.
-                    # The expected count is a literal oracle and may exceed the
-                    # static word count, subject to the fixture runtime budget.
-                    bound=100001 if n in w5 else len(f["words"])
+                    # W8 has a finite backward-likely loop and two precise
+                    # step-budget exhaustion cases. Other paths cannot exceed
+                    # their static word count.
+                    bound=100001 if n in w5 or n.startswith("A57_") else len(f["words"])
                     self.assertTrue(0<=steps<=bound)
                     self.assertEqual(steps==0,f["expected"]["status"]=="rejected")
                 derive(f)
@@ -311,6 +316,179 @@ class FixtureTests(unittest.TestCase):
                     self.assertEqual(regs[rd],extend(lo))
                 self.assertEqual(regs[0],0)
         self.assertEqual(count,28)
+
+    def test_w8_branch_likely_predicates(self):
+        # Independently recompute full-width branch predicates from encoded
+        # source registers and verify the hand-authored path markers. This is
+        # not an execution of production code or a runtime trace.
+        def signed64(v):
+            return v-(1<<64) if v&(1<<63) else v
+        count=0
+        for ident,f in load_corpus().items():
+            if not ident.startswith(("A53_","A54_")):
+                continue
+            with self.subTest(ident=ident):
+                count+=1
+                code=integer(f["words"][0])
+                op,rs,rt,imm=code>>26,(code>>21)&31,(code>>16)&31,code&65535
+                self.assertEqual(imm,3)  # target is instruction 4, not 3
+                initial=[0]*32
+                assign(initial,f["initial_regs"])
+                a,b=initial[rs],initial[rt]
+                if op==0x14:
+                    taken=a==b
+                elif op==0x15:
+                    taken=a!=b
+                elif op==0x16:
+                    self.assertEqual(rt,0)
+                    taken=signed64(a)<=0
+                elif op==0x17:
+                    self.assertEqual(rt,0)
+                    taken=signed64(a)>0
+                elif op==1 and rt==2:
+                    taken=signed64(a)<0
+                elif op==1 and rt==3:
+                    taken=signed64(a)>=0
+                else:
+                    self.fail(f"unexpected likely opcode {code:08x}")
+                regs,mem=derive(f)
+                self.assertEqual(regs[12],initial[12]+(1 if taken else 0))
+                self.assertEqual(regs[2:5],[0,0x33,0] if taken else [0x22,0x33,0x44])
+                self.assertEqual(regs[31],SENTINEL)
+                self.assertEqual(regs[0],0)
+                self.assertEqual(mem,bytes(DATA_SIZE))
+                self.assertEqual(f["expected"]["steps"],5 if taken else 6)
+        self.assertEqual(count,18)
+
+    def test_w8_anchors(self):
+        c=load_corpus()
+        # A43 was deliberately migrated as a newly supported feature.
+        self.assertNotIn("A43_regimm_unsupported_likely",c)
+        f=c["A43_bltzl_positive_annul"]
+        self.assertEqual([integer(x) for x in f["words"]],
+                         [0x24020007,0x05020001,0,0x03e00008,0])
+        self.assertEqual(derive(f)[0][2],7)
+        self.assertEqual(f["expected"]["steps"],4)
+        self.assertEqual(integer(c["A53_beql_equal_high"]["words"][0]),0x51090003)
+        self.assertEqual(integer(c["A53_bnel_high_diff"]["words"][0]),0x55090003)
+        self.assertEqual(integer(c["A54_blezl_negative"]["words"][0]),0x59000003)
+        self.assertEqual(integer(c["A54_bgtzl_positive"]["words"][0]),0x5d000003)
+        self.assertEqual(integer(c["A54_bltzl_negative"]["words"][0]),0x05020003)
+        self.assertEqual(integer(c["A54_bgezl_positive"]["words"][0]),0x05030003)
+        self.assertEqual(integer(c["A54_bgezl_zero"]["words"][0]),0x04030003)
+        f=c["A55_store_taken"]
+        self.assertEqual(integer(f["words"][2]),0xfe0a0008)
+        self.assertEqual(derive(f)[1][:16].hex(),"10a53040506070801032547698badcfe")
+        self.assertEqual(f["expected"]["steps"],6)
+        f=c["A55_store_annulled"]
+        self.assertEqual(derive(f)[1][:16].hex(),"10a530405060708090a0b0c0d0e0f000")
+        self.assertEqual(f["expected"]["steps"],7)
+        for family,kind,encoding in (("alignment","ALIGNMENT",0xde0a0001),
+                                     ("mapping","MAPPING",0xde2a0000),
+                                     ("overflow","OVERFLOW",0x61aa0001)):
+            yes,no=(c["A55_"+family+"_taken"], c["A55_"+family+"_annulled"])
+            self.assertEqual(integer(yes["words"][2]),encoding)
+            self.assertEqual(yes["words"],no["words"])
+            self.assertEqual(yes["expected"]["fault"],kind)
+            self.assertEqual(yes["expected"]["fault_pc"],0x100008)
+            self.assertEqual(yes["expected"]["steps"],3)
+            self.assertEqual(no["expected"]["status"],"ok")
+            self.assertEqual(no["expected"]["steps"],7)
+            for f in yes,no:
+                self.assertEqual(derive(f)[0][10],0xfedcba9876543210)
+                self.assertEqual(derive(f)[1][:16].hex(),"10a530405060708090a0b0c0d0e0f000")
+            self.assertEqual(derive(yes)[0][2:5],[0,0,0])
+            self.assertEqual(derive(no)[0][2:5],[0x33,0x22,0x44])
+        self.assertEqual(derive(c["A56_equal_predicate_captured"])[0][8],0)
+        self.assertEqual(derive(c["A56_sign_predicate_captured"])[0][8],MASK)
+        self.assertEqual(derive(c["A56_sign_predicate_captured"])[0][2:5],[0,0x33,0])
+        f=c["A57_backward_finite"]
+        self.assertEqual(integer(f["words"][1]),0x5d00fffe)
+        self.assertEqual(derive(f)[0][8:10],[0,2])
+        self.assertEqual(f["expected"]["steps"],10)
+        for ident,n,where in (("A57_limit_branch",50000,0x100000),
+                               ("A57_limit_delay",49999,0x100008)):
+            f=c[ident]
+            self.assertEqual(derive(f)[0][12],n)
+            self.assertEqual(f["expected"]["steps"],100001)
+            self.assertEqual(f["expected"]["fault"],"STEP_LIMIT")
+            self.assertEqual(f["expected"]["fault_pc"],where)
+        f=c["A58_annulled_fallthrough"]
+        self.assertEqual(f["expected"]["fault"],"FALLTHROUGH_UNMAPPED")
+        self.assertEqual(f["expected"]["fault_pc"],0x100008)
+        self.assertEqual(f["expected"]["steps"],1)
+        self.assertEqual(derive(f)[0][12],0x12345678000000ff)
+        for ident,kind,where in (
+                ("A59_blezl_reserved_rt","RESERVED_ENCODING",0x100004),
+                ("A59_bgtzl_reserved_rt","RESERVED_ENCODING",0x100004),
+                ("A59_bltzall_unsupported","UNSUPPORTED_OPCODE",0x100004),
+                ("A59_bgezall_unsupported","UNSUPPORTED_OPCODE",0x100004),
+                ("A59_control_in_annulled_slot","CONTROL_IN_DELAY_SLOT",0x100008),
+                ("A59_likely_in_regular_slot","CONTROL_IN_DELAY_SLOT",0x100008),
+                ("A59_target_unmapped_untaken","STATIC_TARGET_UNMAPPED",0x100004),
+                ("A59_missing_delay","MISSING_DELAY_SLOT",0x100004)):
+            f=c[ident]
+            self.assertEqual(f["expected"]["status"],"rejected")
+            self.assertEqual(f["expected"]["fault"],kind)
+            self.assertEqual(f["expected"]["fault_pc"],where)
+            self.assertEqual(f["expected"]["steps"],0)
+            self.assertEqual(derive(f)[0][2],0)
+
+    def test_w8_checker_rejects_likely_mutations(self):
+        # Hostile mocked report modifications. These confirm that a false
+        # branch may not silently retire its slot and that failed reports
+        # cannot be accepted as correct through a permissive checker.
+        for ident,reg,value in (
+                ("A43_bltzl_positive_annul",2,"0000000000000000"),
+                ("A53_beql_high_diff",12,"1234567800000100"),
+                ("A53_bnel_high_diff",12,"12345678000000ff"),
+                ("A54_blezl_positive",2,"0000000000000000"),
+                ("A54_bgtzl_zero",12,"1234567800000100"),
+                ("A54_bltzl_negative",12,"12345678000000ff"),
+                ("A54_bgezl_zero",12,"12345678000000ff"),
+                ("A56_equal_predicate_captured",8,"123456789abcdef0"),
+                ("A56_sign_predicate_captured",2,"0000000000000022"),
+                ("A55_alignment_taken",10,"0000000000000000"),
+                ("A55_overflow_annulled",10,"8000000000000000"),
+                ("A57_limit_delay",12,"000000000000c350"),
+                ("A58_annulled_fallthrough",12,"1234567800000100"),
+                ("A59_control_in_annulled_slot",2,"0000000000000007")):
+            with self.subTest(ident=ident,reg=reg):
+                rows=self.oracle_rows()
+                row=next(r for r in rows if r["id"]==ident)
+                row["regs"][reg]=value
+                with self.assertRaises(AssertionError):
+                    verify_result({"fixtures":rows})
+        for ident,field,value in (
+                ("A55_alignment_annulled","status","fault"),
+                ("A55_alignment_taken","fault","MAPPING"),
+                ("A55_mapping_taken","fault_pc",0x100004),
+                ("A55_overflow_taken","steps",2),
+                ("A53_beql_high_diff","steps",7),
+                ("A57_limit_branch","steps",100000),
+                ("A57_limit_delay","fault_pc",0x100004),
+                ("A58_annulled_fallthrough","steps",2),
+                ("A59_target_unmapped_untaken","steps",2),
+                ("A59_bgtzl_reserved_rt","fault","UNSUPPORTED_OPCODE"),
+                ("A59_bltzall_unsupported","status","ok")):
+            with self.subTest(ident=ident,field=field):
+                rows=self.oracle_rows()
+                row=next(r for r in rows if r["id"]==ident)
+                row[field]=value
+                with self.assertRaises(AssertionError):
+                    verify_result({"fixtures":rows})
+        for ident in ("A55_store_taken","A55_store_annulled","A55_mapping_taken"):
+            with self.subTest(ident=ident):
+                rows=self.oracle_rows()
+                row=next(r for r in rows if r["id"]==ident)
+                row["memory_hex"]=row["memory_hex"][:2]+"20"+row["memory_hex"][4:]
+                with self.assertRaises(AssertionError):
+                    verify_result({"fixtures":rows})
+        rows=self.oracle_rows()
+        row=next(r for r in rows if r["id"]=="A55_store_annulled")
+        row["memory_hex"]=row["memory_hex"][:16]+"1032547698badcfe"+row["memory_hex"][32:]
+        with self.assertRaises(AssertionError):
+            verify_result({"fixtures":rows})
 
     @staticmethod
     def oracle_rows():

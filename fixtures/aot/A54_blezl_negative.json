@@ -1,0 +1,29 @@
+{
+  "id": "A54_blezl_negative",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x59000003",
+    "0x658c0001",
+    "0x24020022",
+    "0x24040044",
+    "0x24030033",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0x8000000000000001",
+    "12": "0x12345678000000ff"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "12": "0x1234567800000100",
+      "3": "0x0000000000000033"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 5
+  }
+}

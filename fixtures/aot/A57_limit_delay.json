@@ -1,0 +1,22 @@
+{
+  "id": "A57_limit_delay",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x24020007",
+    "0x5000ffff",
+    "0x658c0001"
+  ],
+  "initial_regs": {},
+  "data_hex": "",
+  "expected": {
+    "status": "fault",
+    "regs": {
+      "2": "0x0000000000000007",
+      "12": "0x000000000000c34f"
+    },
+    "memory_patches": [],
+    "fault": "STEP_LIMIT",
+    "fault_pc": 1048584,
+    "steps": 100001
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "id": "A53_beql_equal_high",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x51090003",
+    "0x658c0001",
+    "0x24020022",
+    "0x24040044",
+    "0x24030033",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0xabcddcba12345678",
+    "9": "0xabcddcba12345678",
+    "12": "0x12345678000000ff"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "12": "0x1234567800000100",
+      "3": "0x0000000000000033"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 5
+  }
+}

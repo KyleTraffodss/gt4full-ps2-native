@@ -1,0 +1,29 @@
+{
+  "id": "A56_equal_predicate_captured",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x51090003",
+    "0x64080000",
+    "0x24020022",
+    "0x24040044",
+    "0x24030033",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0x123456789abcdef0",
+    "9": "0x123456789abcdef0"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "8": "0x0000000000000000",
+      "3": "0x0000000000000033"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 5
+  }
+}

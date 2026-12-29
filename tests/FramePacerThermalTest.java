@@ -39,6 +39,16 @@ public final class FramePacerThermalTest {
 
         ThermalGuard g=new ThermalGuard(false);
         check(g.status()==ThermalGuard.UNKNOWN&&g.mayRender()&&!g.mayResume(),"API unavailable explicit");
+        check(!g.allowSingleTest(400),"unknown thermal status blocks test");
+        for(int status=0;status<=6;status++){
+            ThermalGuard single=new ThermalGuard(false);
+            single.update(status);
+            check(single.allowSingleTest(450)==(status<=3),"45.0 C inclusive up to severe");
+            check(single.allowSingleTest(410)==(status<=3),"critical and above must block");
+            for(int bad:new int[]{Integer.MIN_VALUE,-1,0,451,500,Integer.MAX_VALUE})
+                check(!single.allowSingleTest(bad),"missing or hot battery rejected");
+            check(single.paused()==(status>=3),"test cannot release renderer latch");
+        }
         g.update(2);check(g.mayRender(),"moderate no false severe");
         g.update(3);check(g.paused()&&!g.mayRender()&&!g.resume(),"severe immediately latched");
         g.update(6);check(g.paused()&&!g.resume(),"worse state still blocked");

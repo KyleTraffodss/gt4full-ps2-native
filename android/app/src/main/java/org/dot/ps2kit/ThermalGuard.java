@@ -14,6 +14,13 @@ final class ThermalGuard {
     }
     int status(){return status;}
     boolean paused(){return latched;}
+    // Only for an individual manual CPU partition, HLE test or software frame.
+    // The persistent render latch is never cleared by this decision.
+    static final int MAX_BATTERY_TENTHS=450;
+    boolean allowSingleTest(int batteryTenths){
+        return status>=0 && status<=SEVERE && batteryTenths>0 &&
+                batteryTenths<=MAX_BATTERY_TENTHS;
+    }
     boolean mayRender(){return !latched;}
     boolean mayResume(){return latched&&status>=0&&status<SEVERE;}
     boolean resume(){

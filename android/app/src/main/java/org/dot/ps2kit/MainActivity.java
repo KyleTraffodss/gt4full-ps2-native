@@ -2,6 +2,8 @@ package org.dot.ps2kit;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.BatteryManager;
 import android.content.UriPermission;
 import android.provider.DocumentsContract;
 import android.widget.EditText;
@@ -221,6 +223,7 @@ public final class MainActivity extends Activity {
     private void buildCpuPage(LinearLayout layout){
         layout.addView(label("AOT CPU test",21));
         layout.addView(label("Authored synthetic fixtures only. Not GT4, not a playable PS2 runtime. App results need independent expected-state verification.",14));
+        layout.addView(label("One test at a time. Battery limit 45 C. Continuous rendering pauses at SEVERE.",13));
         partition=new Spinner(this);partition.setContentDescription("Fixture partition");layout.addView(partition);
         run=new Button(this);run.setText("Run native fixtures");layout.addView(run);run.setOnClickListener(v->runNative());run.setEnabled(false);
         buildFramePanel(layout);
@@ -853,9 +856,22 @@ public final class MainActivity extends Activity {
         return "Report saved and verified: "+observed+" bytes, SHA-256 "+digest+"\n";
     }
     private boolean safeForTest(TextView output){
-        if(thermalMonitor!=null)thermalChanged(thermalMonitor.current());
-        if(!resumed||!windowFocused||thermalGuard.paused()||thermalGuard.status()<0||thermalGuard.status()>1){
-            output.setText("Test paused. Foreground and thermal NONE or LIGHT required. "+thermalGuard.statusName());
+        if(!resumed||!windowFocused||ended){
+            output.setText("Bring the app to the foreground before running a test.");
+            return false;
+        }
+        thermalChanged(thermalMonitor==null?ThermalGuard.UNKNOWN:thermalMonitor.current());
+        int tenths=-1;
+        try{
+            Intent battery=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if(battery!=null&&battery.getBooleanExtra(BatteryManager.EXTRA_PRESENT,false))
+                tenths=battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,-1);
+        }catch(RuntimeException unavailable){
+            // No trustworthy battery reading. Leave the single test blocked.
+        }
+        if(!thermalGuard.allowSingleTest(tenths)){
+            String temperature=tenths>0?(tenths/10.0)+" C":"unavailable";
+            output.setText("Test paused. Battery "+temperature+" (limit 45 C). Android "+thermalGuard.statusName());
             return false;
         }
         return true;

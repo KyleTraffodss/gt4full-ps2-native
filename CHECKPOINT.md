@@ -170,3 +170,13 @@ The first two retain W10 byte equivalence as a mandatory host check.
 One transport returned. The first guarded preflight read SEVERE (3).
 The local driver stopped with exit 1 before install or launch. No further
 workload attempted. Wait for stable NONE or LIGHT before physical testing.
+
+## W12 battery-limited device checks
+
+Solo wave. W11 APK installed with replacement, installed package SHA-256
+matched the build, launch returned OK and the CPU page was observed with the
+native library ready. An initial window-focus query failed and a second
+check using the aggregate window service confirmed the foreground app.
+W11 only allows the CPU actions at NONE or LIGHT. Previous thermal stops
+remain historical results. W12 separates the manual single-test battery
+gate from the existing sustained renderer gate. See docs/W12_DEVICE.md.

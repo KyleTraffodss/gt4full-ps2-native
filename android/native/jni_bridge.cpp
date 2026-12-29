@@ -4,6 +4,7 @@
 #include <cstddef>
 
 extern "C" const char* ps2_aot_run_suite();
+extern "C" const char* ps2_aot_boot();
 extern "C" unsigned ps2_aot_shard_count();
 extern "C" const char* ps2_aot_run_shard(unsigned index);
 
@@ -106,5 +107,14 @@ Java_org_dot_ps2kit_MainActivity_nativeFrame(JNIEnv* env, jobject, jint axis) {
     } catch (...) {
         fail(env,"Native frame execution failed");
         return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_dot_ps2kit_MainActivity_nativeBootDisc(JNIEnv* env, jobject) {
+    try {
+        return copy_report(env,ps2_aot_boot());
+    } catch (...) {
+        return fail(env,"Synthetic boot failed");
     }
 }

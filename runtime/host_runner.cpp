@@ -9,6 +9,7 @@
 #endif
 
 extern "C" const char* ps2_aot_run_suite();
+extern "C" const char* ps2_aot_boot();
 extern "C" unsigned ps2_aot_shard_count();
 extern "C" const char* ps2_aot_run_shard(unsigned index);
 
@@ -57,7 +58,9 @@ int main(int argc, char** argv) {
             return std::fwrite(rgba,1,sizeof rgba,stdout)==sizeof rgba && !std::fflush(stdout)?0:3;
         }
         const char* json = nullptr;
-        if (argc == 1) {
+        if (argc==2 && std::strcmp(argv[1],"--boot")==0) {
+            json=ps2_aot_boot();
+        } else if (argc == 1) {
             json = ps2_aot_run_suite();
             if (json == nullptr) {
                 std::fputs("Native AOT legacy suite unavailable; use --shard INDEX\n", stderr);
@@ -75,7 +78,7 @@ int main(int argc, char** argv) {
             }
             json = ps2_aot_run_shard(index);
         } else {
-            std::fputs("Usage: ps2kit-host [--shard-count | --shard INDEX | --frame X]\n", stderr);
+            std::fputs("Usage: ps2kit-host [--boot | --shard-count | --shard INDEX | --frame X]\n", stderr);
             return 2;
         }
         if (json == nullptr) {

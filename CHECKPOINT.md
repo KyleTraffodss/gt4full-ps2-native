@@ -201,3 +201,13 @@ gate from the existing sustained renderer gate. See docs/W12_DEVICE.md.
 - Sampled battery remained in the 39.8 to 40.4 C range during W12 checks.
   Continuous rendering and profiling were excluded. No retail title boot,
   native gameplay FPS, full UDF support or real game save claim.
+
+## W13 source integration
+
+Solo wave. Added a native synthetic ISO9660 subset, SYSTEM.CNF resolution,
+ELF32 program header checks, compiled text binding, BSS initialization,
+non-base entry and a guest stack/call test. A67 uses no service markers.
+The desktop --boot command and Android CPU action share the same generated
+program. The dedicated C++ parser test passed 126 checks, exit 0.
+See docs/W13_BOOT.md. Retail startup and external image loading remain
+unverified and outside this synthetic path.

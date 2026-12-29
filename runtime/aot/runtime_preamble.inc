@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <mutex>
 #include <optional>
+#include "boot/disc.hpp"
 #include "hle/guest_bridge.hpp"
 #include "graphics/gif_packet.hpp"
 #include "graphics/soft_raster.hpp"

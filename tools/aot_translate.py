@@ -1,5 +1,6 @@
 """Validate synthetic ELF fixtures and translate the supported MIPS subset to C++."""
 import argparse
+import synthetic_boot
 import hashlib
 import json
 import re
@@ -162,20 +163,33 @@ def predicate(name,rs,rt):
         "BLTZ":f"slt({a},0ULL)", "BGEZ":f"!slt({a},0ULL)",
     }[name]
 
-def emit(id,idx,words,regs,data,mode=None):
+def emit(id,idx,words,regs,data,mode=None,disc=None):
+    base=TEXT if disc is None else synthetic_boot.TEXT
     if mode is not None and (type(mode) is not str or mode!=BRIDGE_MODE):
         raise ValueError("invalid synthetic bridge_mode")
-    end=TEXT+4*len(words)
-    target=lambda pc: TEXT<=pc<end and pc%4==0
+    end=base+4*len(words)
+    target=lambda pc: base<=pc<end and pc%4==0
     label=lambda pc:f"L_{pc:08x}"
     names=[]
     # The source has explicit actual state initializers, never reads expected results.
     setup=[f"State s;"]+[f"s.set({i},0x{v:016x}ULL);" for i,v in enumerate(regs) if v]
-    setup += [f"s.mem[{i}]={v};" for i,v in enumerate(data) if v]
+    if disc is None:
+        setup += [f"s.mem[{i}]={v};" for i,v in enumerate(data) if v]
+    else:
+        # Embed only the bounded authored image. No translated RW initializer
+        # is emitted: the native loader must supply the actual bytes and BSS.
+        setup += ["static const auto disc=[](){std::array<std::uint8_t,65536> d{};"]
+        setup += [f"d[{i}]={v};" for i,v in enumerate(disc) if v]
+        setup += ["return d;}();",
+                  "static constexpr u32 text[]={"+",".join(f"{w}u" for w in words)+"};",
+                  "s.mem.fill(0xa5);",
+                  f"const char* err=compat::boot::prepare(disc.data(),disc.size(),"
+                  f"{{text,{len(words)}u,{base}u,{synthetic_boot.ENTRY}u}},s.mem,s.pc);",
+                  f'if(err){{s.fail(err,0);return record("{id}",s,"fault");}}']
     try:
-        decoded=[dec(w,TEXT+4*i,mode) for i,w in enumerate(words)]
+        decoded=[dec(w,base+4*i,mode) for i,w in enumerate(words)]
         for i,(name,arg) in enumerate(decoded):
-            pc=TEXT+4*i
+            pc=base+4*i
             if name in CONTROL:
                 if i+1==len(words):raise Reject(pc,words[i],"MISSING_DELAY_SLOT")
                 if decoded[i+1][0] in CONTROL:raise Reject(pc+4,words[i+1],"CONTROL_IN_DELAY_SLOT")
@@ -192,11 +206,15 @@ def emit(id,idx,words,regs,data,mode=None):
             lines.append(f'if(!s.enable_bridge())return record("{id}",s,"fault");')
         if frame:
             lines.append(f'if(!s.inject_axis()){{s.fail("FRAME_INPUT",0x00100000u);return record("{id}",s,"fault");}}')
-        lines+=["u64 indirect=0; u32 indirect_pc=0; bool taken=false;",f"goto {label(TEXT)};"]
+        lines+=["u64 indirect=0; u32 indirect_pc=0; bool taken=false;"]
+        if disc is None:
+            lines.append(f"goto {label(base)};")
+        else:
+            lines.append("indirect=s.pc;goto dispatch_indirect;")
         def jump(pc):
             return f"goto {label(pc)};" if target(pc) else f's.fail("FALLTHROUGH_UNMAPPED",{pc}u);goto fault;'
         for i,(name,arg) in enumerate(decoded):
-            pc=TEXT+4*i
+            pc=base+4*i
             lines.append(f"{label(pc)}: if(!s.tick({pc}u))goto fault; // {name}")
             names.append({"pc":pc,"word":f"{words[i]:08x}","op":name})
             if name not in CONTROL:
@@ -223,9 +241,9 @@ def emit(id,idx,words,regs,data,mode=None):
                 if name=="JR":lines.append(f"if(indirect==RET)return record(\"{id}\",s,\"ok\");")
                 lines.append("goto dispatch_indirect;")
             else: lines.append(jump(arg))
-        if any(n in INDIRECT for n,_ in decoded):
+        if disc is not None or any(n in INDIRECT for n,_ in decoded):
             lines.append("dispatch_indirect: switch(indirect){")
-            lines += [f"case {p}u: goto {label(p)};" for p in range(TEXT,end,4)]
+            lines += [f"case {p}u: goto {label(p)};" for p in range(base,end,4)]
             lines.append('default:s.fail("INDIRECT_TARGET_UNMAPPED",indirect_pc);goto fault;}')
         lines += [f'fault:return record("{id}",s,"fault");','}']
         if frame: lines.append(f"std::string run_{idx}(){{return frame_{idx}(nullptr);}}")
@@ -299,10 +317,10 @@ def main():
     if type(m) is not dict or set(m)!={"schema","fixture_count","fixtures"} or m["schema"]!=SCHEMA or type(m["fixture_count"]) is not int or type(m["fixtures"]) is not list or m["fixture_count"]!=len(m["fixtures"]) or not 0<len(m["fixtures"])<=MAX_FIXTURES:raise ValueError("bad fixture manifest")
     preamble_raw=(ROOT/"runtime/aot/runtime_preamble.inc").read_bytes()
     preamble=preamble_raw.decode("utf-8")
-    source=[preamble]; report=[]; ids=set(); total_words=0
+    source=[preamble]; report=[]; boot_indices=[]; ids=set(); total_words=0
     required={"id","elf","elf_sha256","source_sha256","initial_regs"}
     for i,f in enumerate(m["fixtures"]):
-        if type(f) is not dict or not required<=f.keys() or set(f)-(required|{"bridge_mode"}):
+        if type(f) is not dict or not required<=f.keys() or set(f)-(required|{"bridge_mode","boot_profile","disc_sha256"}):
             raise ValueError("bad fixture manifest entry")
         mode=bridge_mode(f)
         if any(type(f[key]) is not str or not re.fullmatch(r"[a-f0-9]{64}",f[key])
@@ -313,16 +331,40 @@ def main():
         ids.add(ident.casefold())
         rawelf=bounded_read(a.input_dir/f["elf"], 4096+65536+4096)
         if sha(rawelf)!=f["elf_sha256"]:raise ValueError("fixture hash mismatch")
-        words,data=parse_elf(rawelf)
+        disc=None
+        if synthetic_boot.enabled(f):
+            if boot_indices:
+                raise ValueError("multiple boot profiles")
+            disc=bounded_read(a.input_dir/(ident+".disc-fixture"),65536)
+            if sha(disc)!=f.get("disc_sha256") or disc!=synthetic_boot.image(rawelf):
+                raise ValueError("synthetic disc binding mismatch")
+            words,data=synthetic_boot.decode(rawelf)
+            boot_indices.append(i)
+        else:
+            if "disc_sha256" in f: raise ValueError("unexpected disc digest")
+            words,data=parse_elf(rawelf)
         total_words+=len(words)
         if total_words>MAX_TOTAL_WORDS: raise ValueError('total instruction budget exceeded')
         if type(f["initial_regs"]) is not list or len(f["initial_regs"])!=32 or not all(type(v) is str and re.fullmatch(r"[a-f0-9]{16}",v) for v in f["initial_regs"]):raise ValueError("invalid init regs")
         regs=[int(v,16) for v in f["initial_regs"]]
         if regs[0]:raise ValueError("nonzero r0")
-        cpp,entry=emit(ident,i,words,regs,data,mode)
+        if disc is not None and regs!=[0]*31+[RETURN]:
+            raise ValueError("unexpected boot registers")
+        cpp,entry=emit(ident,i,words,regs,data,mode,disc)
+        if disc is not None:
+            if entry["status"]!="translated": raise ValueError("boot text not translatable")
+            entry.update(boot_profile=synthetic_boot.PROFILE,entry_pc=synthetic_boot.ENTRY,
+                         disc_sha256=sha(disc))
         if mode is not None: entry["bridge_mode"]=mode
         source.append(cpp);report.append({**entry,"elf_sha256":f["elf_sha256"]})
     source+=emit_report_api(len(report))
+    source.append('extern "C" const char* ps2_aot_boot(){')
+    if boot_indices:
+        n=boot_indices[0]
+        source.append(f"return run_fixture_range({n}u,{n+1}u);")
+    else:
+        source.append("return nullptr;")
+    source.append("}")
     frames=[i for i,row in enumerate(report)
             if any(ins["op"]=="HARNESS_FRAME" for ins in row.get("instructions",[]))]
     source.append('extern "C" bool ps2_aot_frame(unsigned x,unsigned char* dst,unsigned size){')

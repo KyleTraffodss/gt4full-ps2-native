@@ -9,3 +9,7 @@ Baseline: Python 3, `python -m unittest discover -s tests -v`. See [build instru
 The [interactive homebrew test](docs/W11_HOMEBREW.md) connects an authored
 ELF to input, software pixels and a private replay slot. Select each of the
 three partitions on the CPU page for the full test corpus.
+
+On the CPU page, **Boot synthetic disc** runs the [W13 startup test](docs/W13_BOOT.md).
+The image is generated from authored test inputs and embedded at build time.
+This button does not open a user ISO or boot a retail title.

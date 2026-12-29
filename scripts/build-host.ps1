@@ -30,6 +30,7 @@ try {
     $snapshot=Join-Path $out 'snapshot'
     # Restrict the snapshot to exact tracked synthetic inputs and native source dependencies.
     $snapshotFiles=@(
+        'tools/synthetic_boot.py','runtime/boot/disc.hpp','runtime/boot/disc.cpp',
         'tools/build_aot_fixture.py','tools/aot_translate.py','runtime/aot/runtime_preamble.inc',
         'runtime/host_runner.cpp','tests/test_aot_fixtures.py',
         'runtime/hle/services.hpp','runtime/hle/services.cpp',
@@ -44,6 +45,7 @@ import pathlib,re,stat,sys,zipfile
 zpath,dest=map(pathlib.Path,sys.argv[1:])
 if dest.exists(): raise SystemExit("snapshot destination exists")
 required={
+    "tools/synthetic_boot.py","runtime/boot/disc.hpp","runtime/boot/disc.cpp",
     "tools/build_aot_fixture.py","tools/aot_translate.py","runtime/aot/runtime_preamble.inc",
     "runtime/host_runner.cpp","tests/test_aot_fixtures.py",
     "runtime/hle/services.hpp","runtime/hle/services.cpp",
@@ -52,7 +54,7 @@ required={
     "runtime/graphics/soft_raster.hpp","runtime/graphics/soft_raster.cpp",
     "runtime/graphics/gif_packet.hpp","runtime/graphics/gif_packet.cpp",
 }
-allowed_dirs={"tools","tests","runtime","runtime/aot","runtime/hle","runtime/graphics","fixtures","fixtures/aot"}
+allowed_dirs={"tools","tests","runtime","runtime/aot","runtime/boot","runtime/hle","runtime/graphics","fixtures","fixtures/aot"}
 with zipfile.ZipFile(zpath) as z:
     infos=z.infolist()
     if not infos or len(infos)>10000 or sum(x.file_size for x in infos)>25*1024*1024: raise SystemExit("snapshot budget")
@@ -126,9 +128,10 @@ print("pinned snapshot blobs verified:",len(expected))
         $hleGuestBridge=Join-Path $runtime 'hle\guest_bridge.cpp'
         $gsState=Join-Path $runtime 'graphics\gs_state.cpp'
         $softRaster=Join-Path $runtime 'graphics\soft_raster.cpp'
+        $discBoot=Join-Path $runtime 'boot\disc.cpp'
         $gifPacket=Join-Path $runtime 'graphics\gif_packet.cpp'
         $exe=Join-Path $out 'ps2kit-host.exe'
-        Run $compiler @('-std=c++17','-O2','-Wall','-Wextra','-static','-Wl,--no-insert-timestamp','-I',$runtime,'-o',$exe,$runner,$generated,$hleServices,$hleGuestBridge,$gsState,$softRaster,$gifPacket)
+        Run $compiler @('-std=c++17','-O2','-Wall','-Wextra','-static','-Wl,--no-insert-timestamp','-I',$runtime,'-o',$exe,$runner,$generated,$hleServices,$hleGuestBridge,$gsState,$softRaster,$gifPacket,$discBoot)
         $headers=@(& $readobj '--file-headers' '--coff-imports' $exe 2>&1)
         if($LASTEXITCODE -ne 0 -or ($headers -join ' ') -notmatch 'IMAGE_FILE_MACHINE_AMD64'){throw 'Host binary is not verified AMD64 PE/COFF.'}
         $headers | Set-Content -LiteralPath (Join-Path $out 'native-pe-headers.txt') -Encoding utf8

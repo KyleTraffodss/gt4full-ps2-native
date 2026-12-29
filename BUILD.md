@@ -54,3 +54,14 @@ The build verifies committed input blobs and actual partition results.
 See [W10](docs/W10_INTEGRATION.md) for additional native tests.
 The Android command above builds from the working tree and never contacts
 a handset. Keep all signed outputs and personal evidence local.
+
+## W13 startup check
+
+The pinned host build runs --boot twice and compares its single state to
+the independently verified partition. It writes boot-results.json in the
+fresh host output directory. To test the parser separately, compile
+tests/boot_disc_test.cpp with runtime/boot/disc.cpp, C++17 and assertions
+enabled. Pass the generated snapshot/generated/aot/A67_disc_startup.disc-fixture
+as the only argument to the test executable. Keep both files in ignored
+build output. Android uses the same runtime source and embeds only the
+bounded authored synthetic image. See [W13](docs/W13_BOOT.md).

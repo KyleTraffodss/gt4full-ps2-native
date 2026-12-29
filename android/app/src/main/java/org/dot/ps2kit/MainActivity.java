@@ -110,6 +110,7 @@ public final class MainActivity extends Activity {
     private native int nativeFixtureShardCount();
     private native String nativeRunFixtureShard(int index);
     private native String nativeRunFixtures();
+    private native String nativeBootDisc();
     private native String nativeRunHleSelfTest();
 
     private int dp(float value){return (int)(value*getResources().getDisplayMetrics().density+0.5f);}
@@ -224,8 +225,13 @@ public final class MainActivity extends Activity {
         layout.addView(label("AOT CPU test",21));
         layout.addView(label("Authored synthetic fixtures only. Not GT4, not a playable PS2 runtime. App results need independent expected-state verification.",14));
         layout.addView(label("One test at a time. Battery limit 45 C. Continuous rendering pauses at SEVERE.",13));
+        Button boot=new Button(this);
+        boot.setText("Boot synthetic disc");
+        boot.setOnClickListener(v->runNative(true));
+        frameButtons.add(boot);
+        layout.addView(boot);
         partition=new Spinner(this);partition.setContentDescription("Fixture partition");layout.addView(partition);
-        run=new Button(this);run.setText("Run native fixtures");layout.addView(run);run.setOnClickListener(v->runNative());run.setEnabled(false);
+        run=new Button(this);run.setText("Run native fixtures");layout.addView(run);run.setOnClickListener(v->runNative(false));run.setEnabled(false);
         buildFramePanel(layout);
         report=label("Preparing native library in background.",14);
         report.setTextIsSelectable(true);report.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);layout.addView(report);
@@ -876,13 +882,13 @@ public final class MainActivity extends Activity {
         }
         return true;
     }
-    private void runNative(){
+    private void runNative(boolean boot){
         if(operationBusy()||libraryLoading||!libraryLoaded||!safeForTest(report))return;
         final int selected=partition.getSelectedItemPosition(), total=shardCount;
-        final boolean legacy=selected==total&&FixtureReportSummary.legacyAvailable(total);
-        if(!legacy&&!FixtureReportSummary.validShardIndex(selected,total))return;
-        final String name=legacy?"fixture-results.json":FixtureReportSummary.shardFileName(selected,total);
-        final String label=legacy?"Full report":"Partition "+(selected+1)+" of "+total;
+        final boolean legacy=!boot&&selected==total&&FixtureReportSummary.legacyAvailable(total);
+        if(!boot&&!legacy&&!FixtureReportSummary.validShardIndex(selected,total))return;
+        final String name=boot?"boot-results.json":legacy?"fixture-results.json":FixtureReportSummary.shardFileName(selected,total);
+        final String label=boot?"Synthetic disc / BOOT2":legacy?"Full report":"Partition "+(selected+1)+" of "+total;
         nativeBusy=true;report.setText(label+" running in background.");
         reportExportStatus.setText("Waiting for current run.");
         updateControls();final String runId=UUID.randomUUID().toString();
@@ -892,14 +898,21 @@ public final class MainActivity extends Activity {
             AtomicFile hash=new AtomicFile(new File(getFilesDir(),name+".sha256.json"));
             Log.i("PS2Kit","FIXTURE_RUN_BEGIN id="+runId);
             try{
-                String json=legacy?nativeRunFixtures():nativeRunFixtureShard(selected);
+                String json=boot?nativeBootDisc():legacy?nativeRunFixtures():nativeRunFixtureShard(selected);
                 if(json==null||!FixtureReportSummary.validReportSize(json.length()))throw new IOException("Invalid report length");
                 byte[] raw=json.getBytes(StandardCharsets.UTF_8);
-                String summary=describeReport(raw,legacy?-1:selected,total);
+                String summary=describeReport(raw,boot||legacy?-1:selected,total);
+                if(boot){
+                    JSONArray rows=new JSONObject(json).getJSONArray("fixtures");
+                    if(rows.length()!=1)throw new JSONException("Expected one boot report");
+                    JSONObject row=rows.getJSONObject(0);
+                    summary="Guest "+row.getString("status")+" in "+row.getInt("steps")+
+                            " steps. Return register 0x"+row.getJSONArray("regs").getString(2)+"\n"+summary;
+                }
                 if(!legacy)discardOldReport(hash);
                 saveNativeReport(output,json);
                 if(!legacy){
-                    String metadata=new JSONObject().put("index",selected).put("total",total)
+                    String metadata=new JSONObject().put("index",boot?0:selected).put("total",boot?1:total)
                         .put("bytes",raw.length).put("sha256",hexSha256(raw)).put("run",runId).toString();
                     saveVerifiedJson(hash,metadata,"PARTITION_HASH_SAVED",1024);
                 }

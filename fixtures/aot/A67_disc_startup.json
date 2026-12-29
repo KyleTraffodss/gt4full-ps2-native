@@ -1,0 +1,56 @@
+{
+  "id": "A67_disc_startup",
+  "provenance": "Authored synthetic fixture; no game content",
+  "boot_profile": "synthetic-disc-v1",
+  "words": [
+    "0x8c020000",
+    "0x00000000",
+    "0x3c1c0020",
+    "0x279d0ff0",
+    "0xffbf0008",
+    "0x0c04800e",
+    "0x8f840000",
+    "0xdfbf0008",
+    "0xaf820008",
+    "0x8f89000c",
+    "0xaf880010",
+    "0x27bd0010",
+    "0x03e00008",
+    "0xaf890014",
+    "0x8f880004",
+    "0x00881021",
+    "0x03e00008",
+    "0x24420001"
+  ],
+  "initial_regs": {},
+  "data_hex": "1800000011000000",
+  "expected": {
+    "status": "ok",
+    "fault": null,
+    "fault_pc": null,
+    "steps": 16,
+    "regs": {
+      "2": 42,
+      "4": 24,
+      "8": 17,
+      "9": 0,
+      "28": 2097152,
+      "29": 2101248,
+      "31": 3145728
+    },
+    "memory_patches": [
+      {
+        "offset": 8,
+        "hex": "2a000000"
+      },
+      {
+        "offset": 16,
+        "hex": "11000000"
+      },
+      {
+        "offset": 4088,
+        "hex": "0000300000000000"
+      }
+    ]
+  }
+}

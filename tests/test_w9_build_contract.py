@@ -14,7 +14,8 @@ ANDROID = (ROOT / "scripts/build-android.ps1").read_text(encoding="utf-8")
 EXTRACT = re.search(r'(?ms)^    \$extractCode=@"\n(.*?)\n"@$', HOST).group(1)
 
 REQUIRED = {
-    "tools/build_aot_fixture.py", "tools/aot_translate.py",
+    "runtime/boot/disc.cpp", "runtime/boot/disc.hpp",
+    "tools/build_aot_fixture.py", "tools/aot_translate.py", "tools/synthetic_boot.py",
     "runtime/aot/runtime_preamble.inc", "runtime/host_runner.cpp",
     "tests/test_aot_fixtures.py",
     "runtime/hle/services.hpp", "runtime/hle/services.cpp",
@@ -24,6 +25,7 @@ REQUIRED = {
     "runtime/graphics/gif_packet.hpp", "runtime/graphics/gif_packet.cpp",
 }
 RUNTIME = {
+    "discBoot": r"boot\disc.cpp",
     "softRaster": r"graphics\soft_raster.cpp",
     "gsState": r"graphics\gs_state.cpp",
     "hleServices": r"hle\services.cpp",
@@ -31,6 +33,9 @@ RUNTIME = {
     "gifPacket": r"graphics\gif_packet.cpp",
 }
 ANDROID_NEW = {
+    "bootBuilder": r"tools\synthetic_boot.py",
+    "discBoot": r"runtime\boot\disc.cpp",
+    "discBootHeader": r"runtime\boot\disc.hpp",
     "softRaster": r"runtime\graphics\soft_raster.cpp",
     "softRasterHeader": r"runtime\graphics\soft_raster.hpp",
     "gsState": r"runtime\graphics\gs_state.cpp",
@@ -42,7 +47,7 @@ ANDROID_NEW = {
     "runtimePreamble": r"runtime\aot\runtime_preamble.inc",
 }
 DIRS = {
-    "tools/", "tests/", "runtime/", "runtime/aot/", "runtime/hle/",
+    "tools/", "tests/", "runtime/", "runtime/aot/", "runtime/boot/", "runtime/hle/",
     "runtime/graphics/", "fixtures/", "fixtures/aot/",
 }
 FIXTURE = "fixtures/aot/A00_synthetic.json"
@@ -93,11 +98,11 @@ class BuildLinkContractTests(unittest.TestCase):
 
     def test_each_native_dependency_required(self):
         native = REQUIRED - {
-            "tools/build_aot_fixture.py", "tools/aot_translate.py",
+            "tools/build_aot_fixture.py", "tools/aot_translate.py", "tools/synthetic_boot.py",
             "runtime/aot/runtime_preamble.inc", "runtime/host_runner.cpp",
             "tests/test_aot_fixtures.py",
         }
-        self.assertEqual(len(native), 10)
+        self.assertEqual(len(native), 12)
         for path in sorted(native):
             with self.subTest(path=path):
                 self.assert_rejected(self.archive_entries([path]),

@@ -27,6 +27,10 @@ REPORTS = {"fixture": ("files/fixture-results.json", "FIXTURE"),
 MAX_REPORT = 2 * 1024 * 1024
 MAX_OUTPUT = 4 * 1024 * 1024
 MAX_WAIT = {"fixture": 240, "profile": 1080}
+THERMAL_NAMES = ("NONE", "LIGHT", "MODERATE", "SEVERE", "CRITICAL", "EMERGENCY", "SHUTDOWN")
+MAX_SAFE_THERMAL = 1
+PACED_COUNTER_SCOPE = ("accepted paced callbacks and actual diagnostic draw invocations, "
+                       "not all display vsyncs or cached UI reblits")
 HEX64 = re.compile(r"[a-fA-F0-9]{64}")
 COMMIT = re.compile(r"[a-fA-F0-9]{40}")
 APK_PATH = re.compile(r"/data/app/[A-Za-z0-9_.~+/=-]+/base\.apk")
@@ -34,6 +38,21 @@ APK_PATH = re.compile(r"/data/app/[A-Za-z0-9_.~+/=-]+/base\.apk")
 
 class QAError(RuntimeError):
     pass
+
+
+class ThermalGateError(QAError):
+    """Independent host observer veto; never change Android thermal settings."""
+    def __init__(self, phase, status, source):
+        self.phase, self.status, self.source = phase, status, source
+        self.wait_evidence = None
+        self.name = THERMAL_NAMES[status] if type(status) is int and 0<=status<=6 else "UNKNOWN"
+        detail = f"{self.name} ({status})" if self.name!="UNKNOWN" else source
+        super().__init__(f"Thermal gate blocked {phase}: {detail}; require NONE or LIGHT")
+
+    def report(self):
+        return {"phase":self.phase,"thermal_status":self.status,
+            "thermal_status_name":self.name,"source":self.source,"app_stop_verified":False,
+            "wait_evidence":self.wait_evidence}
 
 
 class MissingReport(QAError):
@@ -251,6 +270,7 @@ class Device:
 
     def install(self,apk,expected):
         self.recheck()
+        require_safe_thermal(self,"before_install")
         if apk_hash(apk)!=expected:
             raise QAError("APK changed before install")
         out=self._ok(["install","-r",str(apk)],"install project APK",120)
@@ -268,6 +288,8 @@ class Device:
             raise QAError("App UID not verified (including exit-0 run-as error)")
 
     def launch(self):
+        self.recheck()
+        require_safe_thermal(self,"before_launch")
         s=decode(self._ok(["shell","am","start","-W","-n",ACTIVITY],"project launch",30))
         if not re.search(r"(?m)^Status:\s*ok\s*$",s) or not re.search(
                 r"(?m)^Activity:\s*org\.dot\.ps2kit/\.MainActivity\s*$",s):
@@ -288,10 +310,14 @@ class Device:
         before=self._stat(path)
         if before[1]<=0:
             raise QAError("Scoped report empty")
-        r=self._call(["exec-out","run-as",PACKAGE,"cat",path],25)
+        # Bound the read itself, not only the pre-read stat or output buffer:
+        # a racing writer may grow the report between stat and exec-out.
+        r=self._call(["exec-out","run-as",PACKAGE,"head","-c",str(MAX_REPORT+1),path],25)
         if r.code or r.err.strip() or r.out.lstrip().lower().startswith(
-                (b"run-as:",b"cat:",b"error:",b"adb:")):
+                (b"run-as:",b"head:",b"cat:",b"error:",b"adb:")):
             raise QAError("Scoped read error, including exit-0 shell error")
+        if len(r.out)>MAX_REPORT:
+            raise QAError("Scoped read exceeds report bound")
         if len(r.out)!=before[1]:
             raise UnstableReport("Report changed size during read")
         unique_json(r.out)
@@ -345,8 +371,26 @@ def parse_pss_kib(text):
 
 
 def parse_thermal(text):
-    matches=re.findall(r"(?mi)^\s*Thermal Status:\s*([0-6])(?:\s|$)",text)
-    return int(matches[0]) if len(matches)==1 else None
+    # Only the complete aggregate OS status line; a sensor/status substring,
+    # duplicate/malformed line, or enabled override must not authorize work.
+    lines=re.findall(r"(?mi)^[ \t]*Thermal Status[ \t]*:[ \t]*([^\r\n]*?)[ \t]*\r?$",text)
+    overrides=re.findall(r"(?mi)^[ \t]*IsStatusOverride[ \t]*:[ \t]*([^\r\n]*?)[ \t]*\r?$",text)
+    if overrides and (len(overrides)!=1 or overrides[0].lower()!="false"):
+        return None
+    return int(lines[0]) if len(lines)==1 and re.fullmatch(r"[0-6]",lines[0]) else None
+
+
+def require_safe_thermal(device,phase):
+    try:
+        status=device.sample_thermal()
+    except QAError as exc:
+        # Do not retain raw dumpsys output or sensor names.
+        raise ThermalGateError(phase,None,str(exc)) from exc
+    if type(status) is not int or not 0<=status<=6:
+        raise ThermalGateError(phase,None,"unknown, ambiguous or overridden thermal status")
+    if status>MAX_SAFE_THERMAL:
+        raise ThermalGateError(phase,status,"aggregate Android thermal status")
+    return status
 
 
 def metrics_ms(values,interval=True):
@@ -400,11 +444,33 @@ def parse_framestats(text):
 
 
 
-def valid_profile(obj):
+def valid_profile(obj,expected_target_fps=None):
     status=obj.get("status")
     target,elapsed=obj.get("target_ms"),obj.get("elapsed_ms")
     if obj.get("schema")!="canvas-diagnostic-v1" or status not in ("timer_completed","interrupted","cancelled"):
         raise QAError("Unknown profile schema or missing explicit outcome")
+    cap=obj.get("target_fps")
+    if (expected_target_fps is not None and (type(expected_target_fps) is not int
+            or expected_target_fps not in (30,60))):
+        raise QAError("Invalid caller target FPS")
+    if "target_fps" in obj or expected_target_fps is not None:
+        if (type(cap) is not int or cap not in (30,60)
+                or (expected_target_fps is not None and cap!=expected_target_fps)):
+            raise QAError("Reported target_fps missing, invalid or differs from caller cap")
+        if obj.get("counter_scope")!=PACED_COUNTER_SCOPE:
+            raise QAError("Paced profile counter scope not verified")
+    reason=obj.get("reason")
+    if ("reason" in obj and (not isinstance(reason,str) or len(reason)>256
+            or any(ord(c)<32 for c in reason))):
+        raise QAError("Invalid profile terminal reason")
+    if cap is not None and not reason:
+        raise QAError("Missing paced profile terminal reason")
+    thermal_status=None
+    if isinstance(reason,str) and reason.startswith("Thermal guard:"):
+        m=re.fullmatch(r"Thermal guard: Android status ([A-Z]+) \(([3-6])\)",reason)
+        if not m or THERMAL_NAMES[int(m.group(2))]!=m.group(1) or status!="interrupted":
+            raise QAError("Malformed or inconsistent thermal interruption")
+        thermal_status=int(m.group(2))
     if target!=900000 or type(elapsed) not in (int,float) or not math.isfinite(elapsed) or elapsed<0:
         raise QAError("Invalid profile timer")
     if status=="timer_completed" and elapsed<target:
@@ -445,7 +511,9 @@ def valid_profile(obj):
                 raise QAError("Interval FPS disagrees with median definition")
     if status=="timer_completed" and min(obj["callback_count"],obj["draw_count"])<2:
         raise QAError("Timer elapsed without enough actual diagnostic frames")
-    return {"status":status,"elapsed_ms":elapsed,"target_ms":target,
+    return {"status":status,"reason":reason,"thermal_interruption_status":thermal_status,
+            "target_fps":cap,"caller_target_fps":expected_target_fps,
+            "elapsed_ms":elapsed,"target_ms":target,
             "logical_resolution":[obj["logical_width"],obj["logical_height"]],
             "callback_arrival_interval_ms":obj["callback_arrival_interval_ms"],
             "draw_arrival_interval_ms":obj["draw_arrival_interval_ms"],
@@ -513,8 +581,19 @@ def wait_for_fresh(device,mode,baseline,baseline_markers,wait_seconds,
     deadline=start+wait_seconds
     next_sample=start
     samples,started,transient=[],False,0
+    require_safe_thermal(device,"before_manual_start")
     announce("BASELINE_READY: manually start the project "+mode+" action now.")
     while monotonic()<deadline:
+        # Check before each poll, even if a terminal report is already present.
+        # A host thermal veto is not proof of app cancellation; operator must
+        # stop the work and retain separately authorized app evidence later.
+        try:
+            thermal=require_safe_thermal(device,"during_wait")
+        except ThermalGateError as exc:
+            exc.wait_evidence={"start_marker_observed":started,"poll_transient_count":transient,
+                "host_wait_seconds":max(0,monotonic()-start),"app_samples":samples}
+            announce("THERMAL_STOP_REQUIRED: stop the project workload immediately; host will not continue polling.")
+            raise
         try:
             fresh=device.snapshot(mode)
         except (MissingReport,UnstableReport):
@@ -534,8 +613,8 @@ def wait_for_fresh(device,mode,baseline,baseline_markers,wait_seconds,
             except QAError:
                 pass
             if mode=="profile":
-                row={"host_offset_s":round(now-start,3)}
-                for key,fn in (("app_pss_kib",device.sample_pss),("thermal_status",device.sample_thermal),
+                row={"host_offset_s":round(now-start,3),"thermal_status":thermal}
+                for key,fn in (("app_pss_kib",device.sample_pss),
                                ("app_framestats",device.sample_frame_stats)):
                     try:
                         row[key]=fn()
@@ -562,9 +641,9 @@ def resolve_tools(ns):
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--mode",choices=("verify-apk","fixture","profile"),required=True)
-    p.add_argument("--apk",type=Path,required=True)
-    p.add_argument("--sha256",required=True)
+    p.add_argument("--mode",choices=("verify-apk","thermal-preflight","fixture","profile"),required=True)
+    p.add_argument("--apk",type=Path)
+    p.add_argument("--sha256")
     p.add_argument("--revision",help="Full source SHA for independent oracle")
     p.add_argument("--allow-device",action="store_true",help="Confirm current user's device authorization")
     p.add_argument("--install",action="store_true",help="Update only org.dot.ps2kit")
@@ -575,14 +654,33 @@ def main(argv=None):
     p.add_argument("--apksigner-jar",type=Path)
     p.add_argument("--java")
     p.add_argument("--wait-seconds",type=float)
+    p.add_argument("--target-fps",type=int,choices=(30,60),
+                   help="Expected app pacing target (required for v0.6+ Canvas profile; not presentation FPS)")
     ns=p.parse_args(argv)
     summary={"mode":ns.mode,"status":"NOT_RUN","retail_game_compatibility":"NOT_TESTED"}
     evidence=None
     try:
         if ns.mode!="verify-apk" and not ns.allow_device:
             raise QAError("Live QA requires --allow-device and current user authorization")
+        if ns.mode=="thermal-preflight":
+            if any(v is not None for v in (ns.apk,ns.sha256,ns.revision,ns.aapt2,ns.apksigner_jar,
+                    ns.java,ns.wait_seconds,ns.target_fps)) or ns.install or ns.launch:
+                raise QAError("Thermal preflight accepts only device selection and current authorization")
+            adb=ns.adb or shutil.which("adb")
+            if not adb:
+                raise QAError("Supply official platform-tools adb path")
+            device=Device(adb,ns.expected_serial)
+            summary["thermal_status"]=require_safe_thermal(device,"preflight")
+            summary["thermal_status_name"]=THERMAL_NAMES[summary["thermal_status"]]
+            summary["status"]="THERMAL_PREFLIGHT_CLEAR"
+            print(json.dumps(summary,sort_keys=True))
+            return 0
         if ns.mode=="verify-apk" and (ns.install or ns.launch):
             raise QAError("Offline verify-apk cannot install or launch")
+        if ns.target_fps is not None and ns.mode!="profile":
+            raise QAError("--target-fps applies only to Canvas profile mode")
+        if ns.apk is None or ns.sha256 is None:
+            raise QAError("Exact --apk and --sha256 required")
         apk=local_apk(ns.apk)
         aapt,java,jar=resolve_tools(ns)
         summary["apk"]=verify_apk(apk,ns.sha256,aapt,java,jar)
@@ -590,6 +688,8 @@ def main(argv=None):
             summary["status"]="PASS_OFFLINE_STRUCTURE_ONLY"
             print(json.dumps(summary,sort_keys=True))
             return 0
+        if ns.mode=="profile" and summary["apk"]["version_code"]>=6 and ns.target_fps is None:
+            raise QAError("Explicit --target-fps required for paced Canvas profile")
         if not ns.revision:
             raise QAError("Live QA requires exact --revision")
         oracle_revision_gate(ns.revision)
@@ -598,6 +698,7 @@ def main(argv=None):
         if not adb:
             raise QAError("Supply official platform-tools adb path")
         device=Device(adb,ns.expected_serial)
+        summary["thermal_preflight_status"]=require_safe_thermal(device,"preflight")
         device.confirm_abi()
         if ns.install:
             device.install(apk,summary["apk"]["sha256"])
@@ -621,16 +722,21 @@ def main(argv=None):
         fresh,wait=wait_for_fresh(device,ns.mode,baseline,markers,
             ns.wait_seconds if ns.wait_seconds is not None else MAX_WAIT[ns.mode],
             announce=lambda s:print(s,flush=True))
-        device.recheck()
-        device.confirm_installed(summary["apk"]["sha256"])
         summary["fresh_report"]={"bytes":fresh.size,"sha256":fresh.sha256,
             "metadata_changed_or_previously_absent":True,**wait}
+        # Preserve already-read app bytes privately if the host aborts after
+        # report arrival; do not certify identity, timing, or outcome yet.
         raw=evidence.put("actual-"+ns.mode+".json",fresh.data)
+        summary["thermal_after_report_status"]=require_safe_thermal(device,"after_report")
+        device.recheck()
+        device.confirm_installed(summary["apk"]["sha256"])
+        summary["post_report_apk_sha256_match"]=True
+        summary["thermal_postflight_status"]=require_safe_thermal(device,"after_report")
         if ns.mode=="fixture":
             summary.update(check_oracle(raw,ns.revision))
             summary["status"]="PASS_NATIVE_FIXTURE_ORACLE"
         else:
-            summary["profile"]=valid_profile(unique_json(fresh.data))
+            summary["profile"]=valid_profile(unique_json(fresh.data),ns.target_fps)
             summary["status"]={"timer_completed":"DIAGNOSTIC_TIMER_COMPLETED",
                 "interrupted":"DIAGNOSTIC_INTERRUPTED","cancelled":"DIAGNOSTIC_CANCELLED"}[summary["profile"]["status"]]
         evidence.json("result.json",summary)
@@ -638,6 +744,11 @@ def main(argv=None):
                           "bytes":fresh.size,"sha256":fresh.sha256,
                           "fixture_count":summary.get("fixture_count")},sort_keys=True))
         return 0 if summary["status"] in ("PASS_NATIVE_FIXTURE_ORACLE","DIAGNOSTIC_TIMER_COMPLETED") else 3
+    except ThermalGateError as exc:
+        summary.update(status="THERMAL_HOST_ABORT" if exc.phase in ("during_wait","after_report") else "THERMAL_PREFLIGHT_BLOCKED",
+                       error=str(exc),thermal_gate=exc.report(),
+                       operator_action="Do not start or continue the workload; leave the project Render page or stop it. Cooling and a new authorization required.")
+        exit_code=3 if exc.phase in ("during_wait","after_report") else 2
     except KeyboardInterrupt:
         summary.update(status="HARNESS_CANCELLED",error="Host stopped waiting; app untouched")
         exit_code=3
@@ -647,6 +758,8 @@ def main(argv=None):
     if evidence:
         evidence.json("result.json",summary)
     print(json.dumps({"status":summary["status"],"error":summary.get("error"),
+                      "thermal_gate":summary.get("thermal_gate",{}).get("thermal_status_name"),
+                      "operator_action":summary.get("operator_action"),
                       "evidence":evidence.path.name if evidence else None},sort_keys=True))
     return exit_code
 

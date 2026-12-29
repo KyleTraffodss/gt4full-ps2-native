@@ -9,7 +9,7 @@ BASE = Path(__file__).resolve().parents[1] / "fixtures" / "aot"
 MASK = (1 << 64) - 1
 SENTINEL = 0x00300000
 DATA_SIZE = 4096
-FIXTURE_COUNT = 84
+FIXTURE_COUNT = 139
 
 def integer(v):
     if type(v) is int:
@@ -86,15 +86,23 @@ class FixtureTests(unittest.TestCase):
     def test_corpus(self):
         corpus=load_corpus()
         self.assertEqual(len(corpus),FIXTURE_COUNT)
-        self.assertEqual({n.split("_")[0] for n in corpus},{f"A{i:02}" for i in range(1,45)})
+        self.assertEqual({n.split("_")[0] for n in corpus},{f"A{i:02}" for i in range(1,53)})
         earlier={name for name in corpus if int(name.split("_")[0][1:])<=28}
         self.assertEqual(len(earlier),43)
-        w5={name for name in corpus if int(name.split("_")[0][1:])>=29}
+        w5={name for name in corpus if 29<=int(name.split("_")[0][1:])<=44}
         self.assertEqual(len(w5),41)
         self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in w5),
                          {"ok":18,"fault":14,"rejected":9})
-        self.assertEqual(Counter(f["expected"]["status"] for f in corpus.values()),
+        original=earlier|w5
+        self.assertEqual(len(original),84)
+        self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in original),
                          {"ok":32,"fault":36,"rejected":16})
+        w7=set(corpus)-original
+        self.assertEqual(len(w7),55)
+        self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in w7),
+                         {"ok":34,"fault":1,"rejected":20})
+        self.assertEqual(Counter(f["expected"]["status"] for f in corpus.values()),
+                         {"ok":66,"fault":37,"rejected":36})
         legacy={name for name in corpus if int(name.split("_")[0][1:])<=13}
         self.assertEqual(legacy,{
             "A01_wrap_zero","A02_shift_compare","A03_load_store",
@@ -114,7 +122,7 @@ class FixtureTests(unittest.TestCase):
                     # W5 includes an intentionally exercised backward branch.
                     # The expected count is a literal oracle and may exceed the
                     # static word count, subject to the fixture runtime budget.
-                    bound=len(f["words"]) if n in earlier else 100001
+                    bound=100001 if n in w5 else len(f["words"])
                     self.assertTrue(0<=steps<=bound)
                     self.assertEqual(steps==0,f["expected"]["status"]=="rejected")
                 derive(f)
@@ -189,6 +197,120 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(derive(f)[0][16],0x00100008)
         self.assertEqual(derive(f)[0][10],0x1122334455667788)
         self.assertEqual(c["A42_jalr_undefined_alias"]["expected"]["fault"],"UNDEFINED_JALR_ALIAS")
+
+    def test_w7_anchors(self):
+        c=load_corpus()
+        f=c["A45_move_full_width"]
+        self.assertEqual([integer(x) for x in f["words"][:4]],
+                         [0x01000011,0x01200013,0x00005010,0x00005812])
+        self.assertEqual(derive(f)[0][10:16],[
+            0xcb12345689abcdef,0x0123456787654321,
+            0x0123456787654321,0x0123456787654321,
+            0x0123456787654321,0xcb12345689abcdef])
+        f=c["A45_move_zero_writes"]
+        self.assertEqual(derive(f)[0][10:16],[
+            0xcb12345689abcdef,0x0123456787654321,0,
+            0x0123456787654321,0,0])
+        f=c["A46_mult_positive_lo_sign"]
+        self.assertEqual(integer(f["words"][2]),0x01095018)
+        self.assertEqual(derive(f)[0][10],0xffffffffa3d70a38)
+        f=c["A46_mult_negative_hi_lo_sign"]
+        self.assertEqual(derive(f)[0][12:14],[0xfffffffffffffffe,0xffffffff80000000])
+        f=c["A46_mult_alias_rs_low32"]
+        self.assertEqual(integer(f["words"][2]),0x01094018)
+        self.assertEqual(derive(f)[0][8],0xffffffffffffffb3)
+        f=c["A46_mult_zero_dest"]
+        self.assertEqual(integer(f["words"][2]),0x01090018)
+        self.assertEqual(derive(f)[0][0],0)
+        self.assertEqual(derive(f)[0][12:14],[MASK,0xffffffffffffffb3])
+        f=c["A47_multu_max_squared"]
+        self.assertEqual(integer(f["words"][2]),0x01095019)
+        self.assertEqual(derive(f)[0][12:14],[0xfffffffffffffffe,1])
+        self.assertEqual(derive(c["A47_multu_alias_rt_low32"])[0][9],0xfffffffffffffff1)
+        f=c["A48_div_np"]
+        self.assertEqual(integer(f["words"][2]),0x0109001a)
+        self.assertEqual(derive(f)[0][12:14],[0xfffffffffffffffc,0xfffffffffffffffd])
+        self.assertEqual(derive(c["A48_div_nn"])[0][12:14],[0xfffffffffffffffc,3])
+        self.assertEqual(derive(c["A48_div_min_overflow"])[0][12:14],[0,0xffffffff80000000])
+        self.assertEqual(derive(c["A48_div_zero_negative"])[0][12:14],[0xffffffffffffffed,1])
+        self.assertEqual(derive(c["A48_div_zero_positive"])[0][12:14],[19,MASK])
+        f=c["A49_divu_high_remainder"]
+        self.assertEqual(integer(f["words"][2]),0x0109001b)
+        self.assertEqual(derive(f)[0][12:14],[0xfffffffffffffffe,0])
+        self.assertEqual(derive(c["A49_divu_high_quotient"])[0][12:14],[0,MASK])
+        self.assertEqual(derive(c["A49_divu_zero_upper_nonzero"])[0][12:14],[35,MASK])
+        f=c["A50_mult_taken_delay"]
+        self.assertEqual(integer(f["words"][0]),0x10000002)
+        self.assertEqual(derive(f)[0][2],0)
+        self.assertEqual(f["expected"]["steps"],6)
+        f=c["A50_div_untaken_delay"]
+        self.assertEqual(derive(f)[0][2],0x77)
+        self.assertEqual(derive(f)[0][12:14],[0xfffffffffffffffc,0xfffffffffffffffd])
+        f=c["A50_hilo_before_alignment_fault"]
+        self.assertEqual(derive(f)[0][12:14],[1,0xfffffffffffffffe])
+        self.assertEqual(derive(f)[0][16],0xdecafbad12345678)
+        self.assertEqual(f["expected"]["fault_pc"],0x0010000c)
+        self.assertEqual(f["expected"]["steps"],4)
+        res=[f for n,f in c.items() if n.startswith("A51_")]
+        self.assertEqual(len(res),18)
+        self.assertEqual(len({integer(f["words"][1]) for f in res}),18)
+        for f in res:
+            self.assertEqual(f["expected"]["fault"],"RESERVED_ENCODING")
+            self.assertEqual(f["expected"]["fault_pc"],0x00100004)
+            self.assertEqual(f["expected"]["steps"],0)
+            self.assertEqual(derive(f)[0][2],0)
+        for ident in ("A52_unsupported_dmult","A52_unsupported_mult1"):
+            self.assertEqual(c[ident]["expected"]["fault"],"UNSUPPORTED_OPCODE")
+
+    def test_w7_arithmetic_literal_math(self):
+        # Independent Python integer arithmetic checks every simple W7
+        # multiply/divide literal. No translator, generated code, or native
+        # report is consulted. Explicit exceptional DIV cases use the cited
+        # public hardware-test behavior; normal signed division truncates
+        # toward zero, with dividend-signed remainder.
+        def word(v):
+            return v & 0xffffffff
+
+        def signed_word(v):
+            v=word(v)
+            return v-(1<<32) if v&(1<<31) else v
+
+        def extend(v):
+            return signed_word(v) & MASK
+
+        count=0
+        for ident,f in load_corpus().items():
+            if not ident.startswith(("A46_","A47_","A48_","A49_")):
+                continue
+            with self.subTest(ident=ident):
+                count+=1
+                code=integer(f["words"][2])
+                fn=code&63
+                rs,rt,rd=(code>>21)&31,(code>>16)&31,(code>>11)&31
+                initial=[0]*32
+                assign(initial,f["initial_regs"])
+                a,b=word(initial[rs]),word(initial[rt])
+                self.assertIn(fn,(0x18,0x19,0x1a,0x1b))
+                if fn in (0x18,0x1a):
+                    a,b=signed_word(a),signed_word(b)
+                if fn in (0x18,0x19):
+                    product=a*b
+                    hi,lo=product>>32,product
+                elif b==0:
+                    hi,lo=a,(1 if fn==0x1a and a<0 else -1)
+                elif fn==0x1a and a==-(1<<31) and b==-1:
+                    hi,lo=0,-(1<<31)
+                else:
+                    q=abs(a)//abs(b)
+                    if (a<0)!=(b<0):
+                        q=-q
+                    hi,lo=a-q*b,q
+                regs,_=derive(f)
+                self.assertEqual(regs[12:14],[extend(hi),extend(lo)])
+                if fn in (0x18,0x19) and rd:
+                    self.assertEqual(regs[rd],extend(lo))
+                self.assertEqual(regs[0],0)
+        self.assertEqual(count,28)
 
     @staticmethod
     def oracle_rows():
@@ -267,6 +389,49 @@ class FixtureTests(unittest.TestCase):
                 rows=self.oracle_rows()
                 row=next(r for r in rows if r["id"]==ident)
                 row["memory_hex"]=row["memory_hex"][:-2]+"ff"
+                with self.assertRaises(AssertionError):
+                    verify_result({"fixtures":rows})
+
+    def test_w7_checker_rejects_hilo_mutations(self):
+        # Deliberately corrupted mocked reports, never native execution.
+        for ident,reg,value in (
+                ("A45_move_full_width",10,"0000000089abcdef"),
+                ("A45_move_zero_writes",13,"0000000000000000"),
+                ("A46_mult_negative_hi_lo_sign",12,"00000000fffffffe"),
+                ("A46_mult_positive_lo_sign",10,"00000000a3d70a38"),
+                ("A46_mult_alias_rs_low32",8,"12345678fffffff9"),
+                ("A46_mult_zero_dest",0,"ffffffffffffffb3"),
+                ("A46_mult_zero_dest",13,"1029384756abcdef"),
+                ("A47_multu_max_squared",12,"00000000fffffffe"),
+                ("A47_multu_alias_rt_low32",9,"deadbeeffffffffd"),
+                ("A48_div_np",12,"0000000000000001"),
+                ("A48_div_min_overflow",13,"0000000000000000"),
+                ("A48_div_zero_negative",13,"ffffffffffffffff"),
+                ("A49_divu_high_quotient",13,"00000000ffffffff"),
+                ("A49_divu_high_remainder",12,"00000000fffffffe"),
+                ("A49_divu_zero_upper_nonzero",13,"0000000000000000"),
+                ("A50_mult_taken_delay",2,"0000000000000066"),
+                ("A50_hilo_before_alignment_fault",13,"0000000000000000"),
+                ("A50_hilo_before_alignment_fault",16,"0000000000000000"),
+                ("A51_reserved_div_rd",2,"0000000000000007")):
+            with self.subTest(ident=ident,reg=reg):
+                rows=self.oracle_rows()
+                row=next(r for r in rows if r["id"]==ident)
+                row["regs"][reg]=value
+                with self.assertRaises(AssertionError):
+                    verify_result({"fixtures":rows})
+        for ident,field,value in (
+                ("A50_mult_taken_delay","steps",7),
+                ("A50_hilo_before_alignment_fault","fault","MAPPING"),
+                ("A50_hilo_before_alignment_fault","fault_pc",0x00100010),
+                ("A50_hilo_before_alignment_fault","steps",3),
+                ("A51_reserved_div_rd","fault","UNSUPPORTED_OPCODE"),
+                ("A51_reserved_mfhi_rs","steps",1),
+                ("A52_unsupported_mult1","status","ok")):
+            with self.subTest(ident=ident,field=field):
+                rows=self.oracle_rows()
+                row=next(r for r in rows if r["id"]==ident)
+                row[field]=value
                 with self.assertRaises(AssertionError):
                     verify_result({"fixtures":rows})
 

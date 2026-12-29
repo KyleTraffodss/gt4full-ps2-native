@@ -3,6 +3,9 @@ import importlib.util
 from pathlib import Path
 import sys
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest.mock import patch as mock_patch
 
 SPEC=importlib.util.spec_from_file_location("ps2_device_qa",Path(__file__).resolve().parents[1]/"scripts/device-qa.py")
 qa=importlib.util.module_from_spec(SPEC)
@@ -13,7 +16,7 @@ AUTH=b"List of devices attached\nMOCK-123\tdevice\n"
 PKG=qa.PACKAGE
 REPORT=qa.REPORTS["fixture"][0]
 META=["shell","run-as",PKG,"stat","-c","%i:%s:%Y:%y",REPORT]
-READ=["exec-out","run-as",PKG,"cat",REPORT]
+READ=["exec-out","run-as",PKG,"head","-c",str(qa.MAX_REPORT+1),REPORT]
 
 
 class SequenceRunner:
@@ -48,10 +51,13 @@ class FakeClock:
 
 
 class PollDevice:
-    def __init__(self,states,markers=()):
+    def __init__(self,states,markers=(),thermal=(0,)):
         self.states=list(states)
         self.markers=set(markers)
+        self.thermal=list(thermal)
+        self.snapshot_count=0
     def snapshot(self,_):
+        self.snapshot_count+=1
         state=self.states.pop(0) if len(self.states)>1 else self.states[0]
         if isinstance(state, Exception):
             raise state
@@ -61,7 +67,10 @@ class PollDevice:
     def sample_pss(self):
         return 1000
     def sample_thermal(self):
-        return 0
+        value=self.thermal.pop(0) if len(self.thermal)>1 else self.thermal[0]
+        if isinstance(value,Exception):
+            raise value
+        return value
     def sample_frame_stats(self):
         return {"status":"UNAVAILABLE"}
 
@@ -82,6 +91,23 @@ class QATests(unittest.TestCase):
         # No path/access before missing authorization gate, never device.
         self.assertEqual(qa.main(["--mode","fixture","--apk","ignored.apk","--sha256","a"*64]),2)
 
+    def test_thermal_only_cli_no_mutation(self):
+        with mock_patch.object(qa,"Device",side_effect=AssertionError("unexpected device access")):
+            with redirect_stdout(StringIO()):
+                self.assertEqual(qa.main(["--mode","thermal-preflight"]),2)
+                self.assertEqual(qa.main(["--mode","thermal-preflight","--allow-device","--launch"]),2)
+        for status,exit_code,outcome in ((0,0,"THERMAL_PREFLIGHT_CLEAR"),
+                (1,0,"THERMAL_PREFLIGHT_CLEAR"),(2,2,"THERMAL_PREFLIGHT_BLOCKED"),
+                (None,2,"THERMAL_PREFLIGHT_BLOCKED")):
+            device=PollDevice([],thermal=(status,))
+            with mock_patch.object(qa,"Device",return_value=device) as getter:
+                with redirect_stdout(StringIO()) as stdout:
+                    self.assertEqual(qa.main(["--mode","thermal-preflight","--allow-device",
+                        "--adb","fake-adb","--expected-serial","MOCK-123"]),exit_code)
+                    self.assertIn(outcome,stdout.getvalue())
+                getter.assert_called_once_with("fake-adb","MOCK-123")
+                self.assertEqual(device.snapshot_count,0)
+
     def test_permission_denied_not_missing(self):
         for code in (0,1):
             runner=device_runner([(META,qa.Result(code,b"run-as: package not debuggable: "+PKG.encode()))])
@@ -96,7 +122,7 @@ class QATests(unittest.TestCase):
         with self.assertRaises(qa.MissingReport):
             qa.Device("adb",runner=runner).snapshot("fixture")
 
-    def test_exit_zero_cat_error_rejected(self):
+    def test_exit_zero_bounded_read_error_rejected(self):
         invalid=b"run-as: package not debuggable: org.dot.ps2kit"
         runner=device_runner([(META,qa.Result(0,meta(invalid))), (READ,qa.Result(0,invalid))])
         d=qa.Device("adb",runner=runner)
@@ -127,6 +153,20 @@ class QATests(unittest.TestCase):
                     qa.unique_json(data)
         with self.assertRaises(qa.QAError):
             qa.parse_stat(f"7:{qa.MAX_REPORT+1}:10:stamp".encode())
+        oversize=b"x"*(qa.MAX_REPORT+1)
+        with self.assertRaisesRegex(qa.QAError,"oversized JSON"):
+            qa.unique_json(oversize)
+        runner=device_runner([(META,qa.Result(0,meta(oversize)))])
+        with self.assertRaisesRegex(qa.QAError,"Report exceeds bound"):
+            qa.Device("adb",runner=runner).snapshot("fixture")
+        self.assertFalse(runner.steps) # oversized stat must prevent read
+        runner=device_runner([(META,qa.Result(0,meta(b"{}"))),(READ,qa.Result(0,oversize))])
+        with self.assertRaisesRegex(qa.QAError,"Scoped read exceeds report bound"):
+            qa.Device("adb",runner=runner).snapshot("fixture")
+        self.assertFalse(runner.steps) # race must never validate
+        runner=SequenceRunner([(["mock"],qa.Result(0,b"x"*(qa.MAX_OUTPUT+1)))])
+        with self.assertRaisesRegex(qa.QAError,"output bound"):
+            qa.ok(runner,["mock"],1,"synthetic output")
 
     def test_freshness_same_hash_different_inode_vs_stale(self):
         data=b'{"fixtures":[]}'
@@ -155,6 +195,60 @@ class QATests(unittest.TestCase):
         self.assertEqual(e["app_samples"][0]["app_pss_kib"],1000)
         self.assertEqual(fresh,new)
         self.assertTrue(any("START_MARKER_OBSERVED" in s for s in msg))
+
+    def test_thermal_parser_aggregate_status_only(self):
+        for status in range(7):
+            self.assertEqual(qa.parse_thermal(f"IsStatusOverride: false\r\n  Thermal Status: {status} \r\nOther sensor: 5"),status)
+        for value in ("", "Sensor Thermal Status: 0", "Thermal Status: 0 extra",
+                      "Thermal Status: 07", "Thermal Status: 0\nThermal Status: 4",
+                      "Thermal Status: ?\nThermal Status: 1",
+                      "IsStatusOverride: true\nThermal Status: 0",
+                      "IsStatusOverride: false\nIsStatusOverride: false\nThermal Status: 0"):
+            with self.subTest(value=value):
+                self.assertIsNone(qa.parse_thermal(value))
+
+    def test_thermal_unknown_or_elevated_aborts_mutation(self):
+        command=["shell","dumpsys","-t","5","thermalservice"]
+        for verb in ("install","launch"):
+            for out in (qa.Result(0,b"Thermal Status: 2"),qa.Result(0,b"Thermal Status: 3"),
+                        qa.Result(0,b"unknown"),qa.Result(1,b"",b"permission denied")):
+                with self.subTest(verb=verb,out=out):
+                    runner=SequenceRunner([(["adb","devices"],qa.Result(0,AUTH)),
+                        (["adb","devices"],qa.Result(0,AUTH)),
+                        (["adb","-s","MOCK-123",*command],out)])
+                    device=qa.Device("adb",runner=runner)
+                    with self.assertRaises(qa.ThermalGateError) as cm:
+                        if verb=="install":
+                            device.install(Path("never-read.apk"),"a"*64)
+                        else:
+                            device.launch()
+                    self.assertEqual(cm.exception.phase,"before_"+verb)
+                    self.assertFalse(cm.exception.report()["app_stop_verified"])
+                    self.assertFalse(runner.steps)
+
+    def test_thermal_status_check_blocks_fresh_report(self):
+        data=b'{}'
+        old=qa.Snapshot(1,len(data),10,"stamp",qa.digest(data),data)
+        new=qa.Snapshot(2,len(data),10,"stamp2",qa.digest(data),data)
+        for elevated in (2,3,None,qa.QAError("thermal status failed (exit 1, stderr or output bound)")):
+            with self.subTest(thermal=elevated):
+                fake=FakeClock()
+                device=PollDevice([old,new],thermal=(0,0,elevated))
+                msg=[]
+                with self.assertRaises(qa.ThermalGateError) as cm:
+                    qa.wait_for_fresh(device,"profile",old,set(),8,
+                        monotonic=fake.monotonic,sleep=fake.sleep,announce=msg.append)
+                self.assertEqual(cm.exception.phase,"during_wait")
+                self.assertEqual(device.snapshot_count,1)
+                self.assertTrue(any("THERMAL_STOP_REQUIRED" in v for v in msg))
+        for allowed in (0,1):
+            self.assertEqual(qa.require_safe_thermal(PollDevice([new],thermal=(allowed,)),"preflight"),allowed)
+        blocked=PollDevice([new],thermal=(2,))
+        with self.assertRaises(qa.ThermalGateError) as cm:
+            qa.wait_for_fresh(blocked,"fixture",None,set(),4,
+                monotonic=FakeClock().monotonic,sleep=lambda _:None,announce=lambda _:None)
+        self.assertEqual(cm.exception.phase,"before_manual_start")
+        self.assertEqual(blocked.snapshot_count,0)
 
     def test_apk_path_and_hash_fail_closed(self):
         path="/data/app/~~hash/org.dot.ps2kit-a==/base.apk"
@@ -213,6 +307,26 @@ class QATests(unittest.TestCase):
                       {"callback_count":0},{"callback_arrival_interval_ms":{**interval,"median_fps":100}}):
             with self.assertRaises(qa.QAError):
                 qa.valid_profile({**obj,**patch})
+        paced={**obj,"target_fps":30,"counter_scope":qa.PACED_COUNTER_SCOPE,
+               "reason":"15 minute diagnostic timer elapsed"}
+        self.assertEqual(qa.valid_profile(paced,30)["target_fps"],30)
+        for patch in ({"target_fps":60},{"target_fps":30.0},{"target_fps":True},
+                      {"target_fps":None},{"counter_scope":""},{"reason":""}):
+            with self.subTest(patch=patch),self.assertRaises(qa.QAError):
+                qa.valid_profile({**paced,**patch},30)
+        with self.assertRaises(qa.QAError):
+            qa.valid_profile(obj,30)
+        for status in range(3,7):
+            report={**paced,"elapsed_ms":122000,"status":"interrupted",
+                "reason":f"Thermal guard: Android status {qa.THERMAL_NAMES[status]} ({status})"}
+            validated=qa.valid_profile(report,30)
+            self.assertEqual(validated["reason"],report["reason"])
+            self.assertEqual(validated["thermal_interruption_status"],status)
+            self.assertEqual(validated["status"],"interrupted")
+            for patch in ({"status":"cancelled"},{"status":"timer_completed","elapsed_ms":900010},
+                          {"reason":"Thermal guard: Android status LIGHT (3)"}):
+                with self.assertRaises(qa.QAError):
+                    qa.valid_profile({**report,**patch},30)
 
 
 if __name__=="__main__":

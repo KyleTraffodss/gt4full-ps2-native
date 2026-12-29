@@ -1,0 +1,31 @@
+{
+  "id": "A47_multu_zero_dest",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x02800011",
+    "0x02a00013",
+    "0x01090019",
+    "0x00006010",
+    "0x00006812",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "20": "0xa12b3c4d5e6f7890",
+    "21": "0x1029384756abcdef",
+    "8": "0xffffffffffffffff",
+    "9": "0x0000000000000002"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "12": "0x0000000000000001",
+      "13": "0xfffffffffffffffe"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 7
+  }
+}

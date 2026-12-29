@@ -63,6 +63,21 @@ def dec(word,pc):
             val={0x14:("DSLLV",f"{b}<<{n}"),0x16:("DSRLV",f"{b}>>{n}"),
                  0x17:("DSRAV",f"sar64({b},{n})")}
             name,expr=val[fn];return name,setr(rd,expr)
+        # Pipeline 0 scalar HI/LO, see W7_CPU.md for hardware-test evidence.
+        if fn in (0x10,0x12):
+            if rs or rt or sh: err("RESERVED_ENCODING")
+            n,v=("MFHI","s.hi") if fn==0x10 else ("MFLO","s.lo")
+            return n,setr(rd,v)
+        if fn in (0x11,0x13):
+            if rt or rd or sh: err("RESERVED_ENCODING")
+            n,v=("MTHI","hi") if fn==0x11 else ("MTLO","lo")
+            return n,f"s.{v}={a};"
+        if fn in (0x18,0x19):
+            if sh: err("RESERVED_ENCODING")
+            return ("MULT" if fn==0x18 else "MULTU",f"s.multiply_word({rd},{a},{b},{str(fn==0x18).lower()});")
+        if fn in (0x1a,0x1b):
+            if rd or sh: err("RESERVED_ENCODING")
+            return ("DIV" if fn==0x1a else "DIVU",f"s.divide_word({a},{b},{str(fn==0x1a).lower()});")
         if fn in (0x20,0x22,0x2c,0x2e):
             if sh: err("RESERVED_ENCODING")
             name={0x20:"ADD",0x22:"SUB",0x2c:"DADD",0x2e:"DSUB"}[fn]

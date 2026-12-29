@@ -76,6 +76,56 @@ class Adversarial(unittest.TestCase):
         for raw in (b'{"x":1,"x":2}',b'{"x":NaN}',b'{"a":{"x":1,"x":2}}'):
             with self.subTest(raw=raw), self.assertRaises(ValueError):build.strict_json(raw)
 
+    def test_fixture_count_bound_accepts_current_corpus_and_rejects_excess(self):
+        self.assertEqual(build.MAX_FIXTURES,192)
+        self.assertEqual(aot.MAX_FIXTURES,build.MAX_FIXTURES)
+        source=ROOT/"fixtures/aot"
+        count=len(list(source.glob("*.json")))
+        self.assertGreater(count,128)
+        self.assertLessEqual(count,build.MAX_FIXTURES)
+        with tempfile.TemporaryDirectory(prefix="w7-aot-bound-") as tmp:
+            tmp=Path(tmp); out=tmp/"generated"; excess=tmp/"excess"; excess.mkdir()
+            def run(script,*args):
+                return subprocess.run([sys.executable,"-B",str(ROOT/"tools"/script),*map(str,args)],
+                                      capture_output=True,text=True,timeout=120)
+            # Build all real authored synthetic fixtures, no native compiler.
+            b=run("build_aot_fixture.py","--fixtures",source,"--out",out)
+            self.assertEqual(b.returncode,0,b.stderr)
+            self.assertIn(f"generated {count} synthetic ELF fixtures", b.stdout)
+            path=out/"fixture_manifest.json"
+            manifest=json.loads(path.read_text())
+            self.assertEqual(manifest["fixture_count"],count)
+            a=run("aot_translate.py","--input-dir",out,"--out",out)
+            self.assertEqual(a.returncode,0,a.stderr)
+            report=out/"translation_manifest.json"; cpp=out/"aot_suite.cpp"
+            self.assertEqual(len(json.loads(report.read_text())["fixtures"]),count)
+            self.assertTrue(cpp.is_file())
+            # A structurally valid manifest with one entry beyond the bound
+            # must reject before trying to read any appended ELF.
+            exemplar=manifest["fixtures"][0]
+            manifest["fixtures"] += [{**exemplar,"id":f"extra_{i}","elf":f"extra_{i}.elf"}
+                                     for i in range(build.MAX_FIXTURES+1-count)]
+            manifest["fixture_count"]=len(manifest["fixtures"])
+            self.assertEqual(manifest["fixture_count"],build.MAX_FIXTURES+1)
+            path.write_text(json.dumps(manifest))
+            a=run("aot_translate.py","--input-dir",out,"--out",out)
+            self.assertNotEqual(a.returncode,0)
+            self.assertIn("ValueError: bad fixture manifest",a.stderr)
+            self.assertFalse(report.exists())
+            self.assertFalse(cpp.exists())
+            # A directory with 193 unique tiny valid fixtures must reject
+            # before writing any new ELF, also invalidating the old manifest.
+            for i in range(build.MAX_FIXTURES+1):
+                ident=f"excess_{i}"
+                (excess/f"{ident}.json").write_text(json.dumps({"id":ident,"words":["03e00008","00000000"]}))
+            b=run("build_aot_fixture.py","--fixtures",excess,"--out",out)
+            self.assertNotEqual(b.returncode,0)
+            self.assertIn("ValueError: invalid fixture count",b.stderr)
+            self.assertFalse(path.exists())
+            self.assertFalse(report.exists())
+            self.assertFalse(cpp.exists())
+            self.assertEqual(len(list(out.glob("*.elf"))),count)
+
     def test_generation_determinism_and_stale_lifecycle(self):
         # TempDirectory is an owned test artifact; no project generated/ inputs are changed.
         with tempfile.TemporaryDirectory() as tmp:

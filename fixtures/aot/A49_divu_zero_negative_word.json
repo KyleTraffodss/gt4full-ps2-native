@@ -1,0 +1,30 @@
+{
+  "id": "A49_divu_zero_negative_word",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x02800011",
+    "0x02a00013",
+    "0x0100001b",
+    "0x00006010",
+    "0x00006812",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "20": "0xa12b3c4d5e6f7890",
+    "21": "0x1029384756abcdef",
+    "8": "0xffffffff80000000"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "12": "0xffffffff80000000",
+      "13": "0xffffffffffffffff"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 7
+  }
+}

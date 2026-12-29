@@ -14,7 +14,9 @@ SIZE = 4096
 RETURN = 0x00300000
 SCHEMA = "synthetic-aot-v1"
 MAX_WORDS = 16384
-MAX_FIXTURES = 128
+# Shared builder/translator count budget. Even 192 maximum-width fixture
+# result rows fit under the existing 2 MiB Android/device report cap.
+MAX_FIXTURES = 192
 MAX_TOTAL_WORDS = 65536
 MAX_JSON = 1024 * 1024
 

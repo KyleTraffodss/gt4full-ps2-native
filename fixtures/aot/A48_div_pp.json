@@ -1,0 +1,31 @@
+{
+  "id": "A48_div_pp",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x02800011",
+    "0x02a00013",
+    "0x0109001a",
+    "0x00006010",
+    "0x00006812",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "20": "0xa12b3c4d5e6f7890",
+    "21": "0x1029384756abcdef",
+    "8": "0x0000000000000013",
+    "9": "0x0000000000000005"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "12": "0x0000000000000004",
+      "13": "0x0000000000000003"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 7
+  }
+}

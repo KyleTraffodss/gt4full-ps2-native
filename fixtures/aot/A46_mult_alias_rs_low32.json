@@ -1,0 +1,32 @@
+{
+  "id": "A46_mult_alias_rs_low32",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x02800011",
+    "0x02a00013",
+    "0x01094018",
+    "0x00006010",
+    "0x00006812",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "20": "0xa12b3c4d5e6f7890",
+    "21": "0x1029384756abcdef",
+    "8": "0x12345678fffffff9",
+    "9": "0x800000000000000b"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "12": "0xffffffffffffffff",
+      "13": "0xffffffffffffffb3",
+      "8": "0xffffffffffffffb3"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 7
+  }
+}

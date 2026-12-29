@@ -1,0 +1,32 @@
+{
+  "id": "A50_hilo_before_alignment_fault",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x01095019",
+    "0x00006010",
+    "0x00006812",
+    "0xde300001",
+    "0x24020066",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0xffffffffffffffff",
+    "9": "0x0000000000000002",
+    "16": "0xdecafbad12345678",
+    "17": "0x0000000000200000"
+  },
+  "data_hex": "1122334455667788",
+  "expected": {
+    "status": "fault",
+    "regs": {
+      "10": "0xfffffffffffffffe",
+      "12": "0x0000000000000001",
+      "13": "0xfffffffffffffffe"
+    },
+    "memory_patches": [],
+    "fault": "ALIGNMENT",
+    "fault_pc": 1048588,
+    "steps": 4
+  }
+}

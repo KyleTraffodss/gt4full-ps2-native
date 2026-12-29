@@ -1,0 +1,38 @@
+{
+  "id": "A50_mixed_sequence",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x01098818",
+    "0x00005010",
+    "0x00005812",
+    "0x0229001a",
+    "0x00006010",
+    "0x00006812",
+    "0x01000011",
+    "0x00007010",
+    "0x00007812",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0xfffffffffffffff6",
+    "9": "0x0000000000000003"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "17": "0xffffffffffffffe2",
+      "10": "0xffffffffffffffff",
+      "11": "0xffffffffffffffe2",
+      "12": "0x0000000000000000",
+      "13": "0xfffffffffffffff6",
+      "14": "0xfffffffffffffff6",
+      "15": "0xfffffffffffffff6"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 11
+  }
+}

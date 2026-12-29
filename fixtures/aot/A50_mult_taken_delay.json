@@ -1,0 +1,30 @@
+{
+  "id": "A50_mult_taken_delay",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x10000002",
+    "0x01095018",
+    "0x24020066",
+    "0x00006010",
+    "0x00006812",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0xfffffffffffffffd",
+    "9": "0x0000000000000007"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "10": "0xffffffffffffffeb",
+      "12": "0xffffffffffffffff",
+      "13": "0xffffffffffffffeb"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 6
+  }
+}

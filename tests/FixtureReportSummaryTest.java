@@ -19,8 +19,15 @@ public final class FixtureReportSummaryTest {
         rejects(()->s.add("newline\nsecret","ok"));
         rejects(()->s.add(null,"ok"));
         rejects(()->s.add("valid",null));
-        for(int i=43;i<FixtureReportSummary.MAX_FIXTURES;i++)s.add("extra_"+i,"ok");
-        require(s.text().startsWith("Fixtures: 128"),"wrong maximum count");
+        for(int i=43;i<139;i++)s.add("extra_"+i,"ok");
+        require(s.text().startsWith("Fixtures: 139"),"W7 corpus count rejected");
+        for(int i=139;i<FixtureReportSummary.MAX_FIXTURES;i++)s.add("extra_"+i,"ok");
+        require(s.text().startsWith("Fixtures: 192"),"wrong maximum count");
+        require(FixtureReportSummary.MAX_REPORT_BYTES==2097152,"unexpected 2 MiB CPU report cap");
+        require(FixtureReportSummary.validReportSize(2097152),"2 MiB not accepted");
+        require(!FixtureReportSummary.validReportSize(2097153),"2 MiB + 1 accepted");
+        require(!FixtureReportSummary.validReportSize(0),"zero bytes accepted");
+        require(!FixtureReportSummary.validReportSize(Long.MAX_VALUE),"overflow accepted");
         rejects(()->s.add("overflow","ok"));
         System.out.println("FixtureReportSummaryTest PASS (counts, duplicates, statuses, bounds, independent oracle distinction)");
     }

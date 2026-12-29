@@ -5,7 +5,9 @@ import java.util.Set;
 
 /** Bounded native-reported counts; intentionally independent of correctness oracle. */
 final class FixtureReportSummary {
-    static final int MAX_FIXTURES=128;
+    static final int MAX_FIXTURES=192;
+    static final int MAX_REPORT_BYTES=2*1024*1024;
+    static boolean validReportSize(long bytes){return bytes>0&&bytes<=MAX_REPORT_BYTES;}
     private final Set<String> ids=new HashSet<>();
     private int ok,fault,rejected;
 

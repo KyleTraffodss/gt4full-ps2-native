@@ -1,0 +1,24 @@
+{
+  "id": "A51_reserved_mthi_rt",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x24020007",
+    "0x01010011",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0x0000000000000005",
+    "9": "0x0000000000000007",
+    "10": "0x123456789abcdef0"
+  },
+  "data_hex": "10203040",
+  "expected": {
+    "status": "rejected",
+    "regs": {},
+    "memory_patches": [],
+    "fault": "RESERVED_ENCODING",
+    "fault_pc": 1048580,
+    "steps": 0
+  }
+}

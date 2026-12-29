@@ -69,7 +69,7 @@ public final class MainActivity extends Activity {
     private final LinearLayout[] pages=new LinearLayout[4];
     private final Button[] tabs=new Button[4];
     private ScrollView pageScroll;
-    private TextView banner, report, reportExportStatus, metadata, storageStatus, saveStatus;
+    private TextView banner, report, reportExportStatus, hleReport, metadata, storageStatus, saveStatus;
     private ProgressBar busyIndicator;
     private int currentPage=CPU_PAGE, logicalResolution=0, targetFps=FramePacer.DEFAULT_FPS;
     private final ThermalGuard thermalGuard=new ThermalGuard(false);
@@ -77,7 +77,7 @@ public final class MainActivity extends Activity {
     private TextView thermalStatus;
     private Button thermalResume;
     private boolean resumed,windowFocused,gpuMode,gpuResumed,canvasRunning;
-    private boolean pickerPending,nativeBusy,libraryLoading=true;
+    private boolean pickerPending,nativeBusy,hleBusy,libraryLoading=true;
     private String storageWork="";
     private LinearLayout canvasPanel,gpuPanel;
     private Button canvasModeButton,gpuModeButton;
@@ -91,12 +91,13 @@ public final class MainActivity extends Activity {
     private AndroidSaveStore saveStore;
     private boolean storageBusy;
     private final List<Button> storageButtons=new ArrayList<>();
-    private Button run,exportReport;
+    private Button run,exportReport,runHle;
     private DiagnosticView diagnostic;
     private volatile boolean ended=false;
     private boolean libraryLoaded;
     private String libraryError;
     private native String nativeRunFixtures();
+    private native String nativeRunHleSelfTest();
 
     private int dp(float value){return (int)(value*getResources().getDisplayMetrics().density+0.5f);}
     private TextView label(String text,int size){TextView v=new TextView(this);v.setTextColor(FG);v.setTextSize(size);v.setText(text);v.setPadding(0,dp(5),0,dp(5));return v;}
@@ -170,10 +171,21 @@ public final class MainActivity extends Activity {
                 AtomicFile f=new AtomicFile(new File(getFilesDir(),"fixture-results.json"));
                 if(f.getBaseFile().exists())previous="PREVIOUS SAVED REPORT (not a new run)\n"+describeReport(readReport(f));
             }catch(Exception invalid){previous="Previous report not verified: "+boundedMessage(invalid);}
+            String previousHle=null;
+            try{
+                AtomicFile f=new AtomicFile(new File(getFilesDir(),"hle-results.json"));
+                if(f.getBaseFile().exists()){
+                    byte[] raw=readReport(f,HleReportSummary.MAX_BYTES);
+                    previousHle="PREVIOUS SAVED HLE REPORT (not a new run)\n"+
+                            HleReportSummary.parse(raw).text()+"\nSHA-256: "+hexSha256(raw);
+                }
+            }catch(Exception invalid){previousHle="Previous HLE report not verified: "+boundedMessage(invalid);}
             final boolean ready=loaded;final String why=error;final String last=previous;
+            final String lastHle=previousHle;
             ui.post(()->{if(!ended){
                 libraryLoaded=ready;libraryError=why;libraryLoading=false;
                 report.setText(last!=null?last:(ready?"READY - native library loaded; fixtures not run.":"FAIL - native library unavailable: "+why));
+                hleReport.setText(lastHle!=null?lastHle:(ready?"READY - HLE self-test not run.":"FAIL - native library unavailable."));
                 updateControls();
             }});
         });
@@ -191,6 +203,13 @@ public final class MainActivity extends Activity {
         exportReport.setOnClickListener(v->exportLastReport());
         reportExportStatus=label("Raw fixture JSON stays app-private unless you explicitly export it to the selected savegame directory.",13);
         layout.addView(reportExportStatus);
+        layout.addView(label("Synthetic HLE service self-test",20));
+        layout.addView(label("Authored service fixtures only; no BIOS, retail code or PS2 syscall execution.",14));
+        runHle=new Button(this);runHle.setText("Run synthetic HLE self-test");layout.addView(runHle);
+        runHle.setEnabled(false);runHle.setOnClickListener(v->runHleSelfTest());
+        hleReport=label("Preparing native library in background.",14);
+        hleReport.setTextIsSelectable(true);hleReport.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        layout.addView(hleReport);
     }
     private void buildStoragePage(LinearLayout layout){
         layout.addView(label("Shared storage",21));
@@ -493,11 +512,12 @@ public final class MainActivity extends Activity {
         boolean blocked=operationBusy();
         for(Button b:storageButtons)b.setEnabled(!blocked);
         run.setEnabled(libraryLoaded&&!libraryLoading&&!blocked);
+        runHle.setEnabled(libraryLoaded&&!libraryLoading&&!blocked);
         exportReport.setEnabled(sharedTree!=null&&!blocked);
         busyIndicator.setVisibility(blocked||libraryLoading?View.VISIBLE:View.INVISIBLE);
         if(pickerPending)banner.setText("Waiting for Android folder picker. Select only gt4-native.");
         else if(storageBusy)banner.setText(storageWork);
-        else if(nativeBusy)banner.setText("Running native fixtures in background…");
+        else if(nativeBusy)banner.setText(hleBusy?"Running synthetic HLE self-test in background.":"Running native fixtures in background…");
         else if(libraryLoading)banner.setText("Preparing native library…");
         else if(!libraryLoaded)banner.setText("Native library unavailable; storage tools remain separate.");
         else banner.setText(sharedTree==null?"Native library ready · Shared folder not selected":"Native library ready · gt4-native authorized");
@@ -616,7 +636,8 @@ public final class MainActivity extends Activity {
             }});
         });
     }
-    private static final int MAX_REPORT_BYTES=1024*1024;
+    private static final int MAX_FIXTURE_REPORT_BYTES=FixtureReportSummary.MAX_REPORT_BYTES;
+    private static final int MAX_PROFILE_REPORT_BYTES=1024*1024;
     private static String hexSha256(byte[] bytes) throws NoSuchAlgorithmException{
         byte[] sum=MessageDigest.getInstance("SHA-256").digest(bytes);
         StringBuilder result=new StringBuilder(64);
@@ -628,18 +649,21 @@ public final class MainActivity extends Activity {
         return value.length()>4096?value.substring(0,4096)+"…":value;
     }
     private static byte[] readReport(AtomicFile file) throws IOException{
+        return readReport(file,MAX_FIXTURE_REPORT_BYTES);
+    }
+    private static byte[] readReport(AtomicFile file,int maxBytes) throws IOException{
         ByteArrayOutputStream result=new ByteArrayOutputStream();
         try(InputStream in=file.openRead()){
             byte[] part=new byte[4096];int n;
             while((n=in.read(part))!=-1){
-                if(n>MAX_REPORT_BYTES-result.size())throw new IOException("Stored report exceeds size limit");
+                if(n>maxBytes-result.size())throw new IOException("Stored report exceeds size limit");
                 result.write(part,0,n);
             }
         }
         return result.toByteArray();
     }
     private static String describeReport(byte[] raw) throws Exception{
-        if(raw.length==0||raw.length>MAX_REPORT_BYTES)throw new IOException("Invalid report size");
+        if(!FixtureReportSummary.validReportSize(raw.length))throw new IOException("Invalid report size");
         String decoded=new String(raw,StandardCharsets.UTF_8);
         if(!java.util.Arrays.equals(decoded.getBytes(StandardCharsets.UTF_8),raw))throw new IOException("Invalid report UTF-8");
         JSONTokener parser=new JSONTokener(decoded);
@@ -672,7 +696,7 @@ public final class MainActivity extends Activity {
                 byte[] exact=readReport(new AtomicFile(new File(getFilesDir(),"fixture-results.json")));
                 // Validate the compact report schema; preserve raw bytes.
                 describeReport(exact);
-                String name=tree.exportFixtureReport(exact,MAX_REPORT_BYTES);
+                String name=tree.exportFixtureReport(exact,MAX_FIXTURE_REPORT_BYTES);
                 outcome="Exported new "+name+"; exact byte readback verified. SHA-256 "+hexSha256(exact);
             }catch(Exception e){outcome="FAIL - report export: "+boundedMessage(e);}
             final String message=outcome;
@@ -686,12 +710,16 @@ public final class MainActivity extends Activity {
             throw new IOException("Previous report still exists");
     }
     private static String saveNativeReport(AtomicFile f,String value) throws IOException, JSONException, NoSuchAlgorithmException{
-        return saveVerifiedJson(f,value,"FIXTURE_REPORT_SAVED");
+        if(value==null||!FixtureReportSummary.validReportSize(value.length()))throw new IOException("Invalid native CPU report size");
+        return saveVerifiedJson(f,value,"FIXTURE_REPORT_SAVED",MAX_FIXTURE_REPORT_BYTES);
     }
     private static String saveVerifiedJson(AtomicFile f,String value,String event) throws IOException, JSONException, NoSuchAlgorithmException{
-        if(value.length()>MAX_REPORT_BYTES)throw new IOException("Native report exceeds size limit");
+        return saveVerifiedJson(f,value,event,MAX_PROFILE_REPORT_BYTES);
+    }
+    private static String saveVerifiedJson(AtomicFile f,String value,String event,int maxBytes) throws IOException, JSONException, NoSuchAlgorithmException{
+        if(value.length()>maxBytes)throw new IOException("Native report exceeds size limit");
         byte[] exact=value.getBytes(StandardCharsets.UTF_8);
-        if(exact.length>MAX_REPORT_BYTES)throw new IOException("UTF-8 report exceeds size limit");
+        if(exact.length>maxBytes)throw new IOException("UTF-8 report exceeds size limit");
         JSONTokener parser=new JSONTokener(value);
         Object parsed=parser.nextValue();
         if(!(parsed instanceof JSONObject)||parser.nextClean()!=0)throw new JSONException("Expected exactly one JSON object");
@@ -713,7 +741,7 @@ public final class MainActivity extends Activity {
             byte[] chunk=new byte[4096];int n;
             while((n=in.read(chunk))!=-1){
                 observed+=n;
-                if(observed>MAX_REPORT_BYTES)throw new IOException("Stored report exceeds size limit");
+                if(observed>maxBytes)throw new IOException("Stored report exceeds size limit");
                 check.update(chunk,0,n);
             }
         }
@@ -759,6 +787,36 @@ public final class MainActivity extends Activity {
                 reportExportStatus.setText(reportSaved?"Raw report saved privately. Export is optional; independent oracle pending.":"No verified current-run report available.");
                 nativeBusy=false;updateControls();
             }});
+        });
+    }
+    private void runHleSelfTest(){
+        if(operationBusy()||libraryLoading)return;
+        if(diagnostic!=null&&diagnostic.profile!=null)diagnostic.finishProfile("interrupted","HLE self-test requested");
+        if(!libraryLoaded){hleReport.setText("FAIL - native library missing: "+libraryError);return;}
+        nativeBusy=true;hleBusy=true;hleReport.setText("RUNNING - synthetic HLE service self-test in background.");
+        updateControls();final String runId=UUID.randomUUID().toString();
+        worker.execute(()->{
+            String value;String state="failed";
+            AtomicFile output=new AtomicFile(new File(getFilesDir(),"hle-results.json"));
+            Log.i("PS2Kit","HLE_RUN_BEGIN id="+runId);
+            try{
+                discardOldReport(output);
+                String json=nativeRunHleSelfTest();
+                if(json==null||json.length()>HleReportSummary.MAX_BYTES)
+                    throw new IOException("Missing or oversized native HLE report");
+                // Verify the authored assertion contract before saving.
+                HleReportSummary.parse(json.getBytes(StandardCharsets.UTF_8));
+                String saved=saveVerifiedJson(output,json,"HLE_REPORT_SAVED",HleReportSummary.MAX_BYTES);
+                HleReportSummary summary=HleReportSummary.parse(readReport(output,HleReportSummary.MAX_BYTES));
+                value=summary.text()+"\n"+saved+"App-private hle-results.json (not exported).";
+                state=summary.failed==0?"pass_report_saved":"assertion_failed_report_saved";
+            }catch(Exception|LinkageError e){
+                output.delete();
+                value="FAIL - HLE self-test/report: "+boundedMessage(e)+"; no verified current-run report.";
+            }
+            Log.i("PS2Kit","HLE_RUN_END id="+runId+" status="+state);
+            final String result=value;
+            ui.post(()->{if(!ended){hleReport.setText(result);nativeBusy=false;hleBusy=false;updateControls();}});
         });
     }
     @Override protected void onActivityResult(int request,int result,Intent data){

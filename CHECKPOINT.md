@@ -111,3 +111,20 @@ inputs. Host raster passed 386 checks with 8x8 RGBA SHA-256
 bb06ee68527faba05b9182db56a0fd50e18ea71d4d2413f3a52dea863038b5a0.
 Stock depth crosscheck FAIL exit 3. Device preflight rose from LIGHT to
 SEVERE before installation. No retail or performance evidence.
+
+### W10 verification (source 9c6e394edff14ff2f7b19e0f8c2d32aa2e4ad03e)
+
+- Python 169 passed, two Windows symlink privilege skips, exit 0.
+  Java summary and thermal/pacer checks passed. Generated C ABI test passed
+  at 192, 193 and 384 rows including invalid indices and byte overflow.
+- Host build exit 0, 203 pinned blobs. 192/192 actual states matched twice
+  via partitions and full report. 145 translated, 102 OK, 43 intentional
+  faults and 47 explicit rejections. Full report 1712060 bytes matches W9
+  SHA-256 f99c8e30ae49be7fbb431892c04978b63c9aa877a4a798679fd3147f2a53834e.
+  Partition 0 (856013 bytes) 5fcabe0552637498cb505caa678f0fc77af6feb38f4408b74b0733e2b7b5b97e.
+  Partition 1 (856061 bytes) 604377491446fb055b5ffa930fe2fb19f28736e32120848f85cf655df9d62668.
+- Android 0.10.0 build exit 0, v3 and arm64-v8a ELF64 verified.
+  APK SHA-256 37f9431a42749818f66c417f78b0149d5ddb02a0c55f45f980921230a3b7111e.
+  Native library d1398fcbda33e37b0e3cfee9554ff69c86dd3e617022746d712f20f6e8dede90.
+  Repeat thermal preflights MODERATE then SEVERE vetoed physical work.
+  No installation or device performance measurement this wave.

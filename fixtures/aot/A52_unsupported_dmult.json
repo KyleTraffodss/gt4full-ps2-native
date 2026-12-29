@@ -17,7 +17,7 @@
     "status": "rejected",
     "regs": {},
     "memory_patches": [],
-    "fault": "UNSUPPORTED_OPCODE",
+    "fault": "UNSUPPORTED_SPECIAL",
     "fault_pc": 1048580,
     "steps": 0
   }

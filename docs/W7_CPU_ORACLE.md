@@ -23,7 +23,7 @@ Signed division truncates toward zero; the remainder follows the dividend sign. 
 | A49 | 5 | High-bit unsigned quotient and remainder, arbitrary upper input bits ignored, zero divisor with negative-looking dividend or nonzero upper half. |
 | A50 | 4 | Mixed MULT-to-rd-to-DIV and independent HI write; taken branch with MULT delay; untaken branch with DIV delay; prior HI/LO observers remain visible when misaligned LD faults, destination and memory unchanged. |
 | A51 | 18 | Each nonzero reserved field tested independently for the eight supported instructions. Static rejection RESERVED_ENCODING at 0x00100004 with zero steps, no encoded prefix committed. |
-| A52 | 2 | Wider DMULT and secondary MULT1 reject with UNSUPPORTED_OPCODE at 0x00100004, zero steps. |
+| A52 | 2 | Wider DMULT rejects with UNSUPPORTED_SPECIAL; secondary MULT1 rejects with UNSUPPORTED_OPCODE, both at 0x00100004, zero steps. |
 
 New 55 source fixtures: 34 expected ok, 1 expected runtime fault, 20 intentional translation rejections. Combined with 84 unchanged earlier fixtures, the corpus expects exactly 139 outputs: 66 ok, 37 faults, 36 rejected. Generation shape should be 103 translated and 36 rejected, not itself execution proof.
 
@@ -37,10 +37,22 @@ Observed 10/10 tests, exit 0, 4.938 s. Tests cover corpus counts, old and new en
 
 Aggregate SHA-256 (sorted filename + NUL + literal file bytes + NUL):
 - Original 84 fixture files, identical before and after writing W7: c682f6130568d9c0df86130973050d898dc69cf813a863feaa0b703f79e267fb.
-- W7 new 55 fixture files, 32488 bytes: 38fb0b6a12c2a5724e0c3a31c3d0bb9ee12325aa37ea7b36382aecb268819348.
-- Checker SHA-256: dd1526d3e41de371247b470f082bdb782e1193944ff707deb6d513a10f72e1b6.
+- Initial W7 new 55 fixture files, 32488 bytes: 38fb0b6a12c2a5724e0c3a31c3d0bb9ee12325aa37ea7b36382aecb268819348.
+- Initial checker SHA-256: dd1526d3e41de371247b470f082bdb782e1193944ff707deb6d513a10f72e1b6.
+- Corrected W7 new corpus, 32489 bytes: c329506c9fa6bbee8d6798751bdc2f62e7becc67aa8a0e68efdfc5674d66e85b.
+- Corrected checker SHA-256: 5e5b49abe84ff3fe17a4b34c3b5fe574fa26678828aa781253dd0d9b853d14c9.
 
-## Pending parent-owned native acceptance
+## Host report integration correction
+
+The first real host checker run identified one exact mismatch:
+
+    FAIL: A52_unsupported_dmult: fault 'UNSUPPORTED_SPECIAL' != 'UNSUPPORTED_OPCODE'
+
+This is an oracle diagnostic classification error, not an arithmetic or runtime rejection failure. DMULT encoding 0x0109001c has primary opcode 0 (SPECIAL) and function 0x1c; frozen host snapshot tools/aot_translate.py:101 rejects unimplemented SPECIAL functions using UNSUPPORTED_SPECIAL. Conversely, MULT1 encoding 0x71095018 has primary opcode 0x1c, not SPECIAL; line 129 reports UNSUPPORTED_OPCODE. Both are intentionally unsupported. The host report confirms both reject at 0x00100004, zero steps and unchanged complete GPR and memory state. A complete independent field-by-field comparison of the 139 rows found exactly that one wrong expected diagnostic. Corrected precisely the DMULT expected label and its literal anchor, retaining exact rejection semantics and all other assertions; no runtime change.
+
+The corrected lightweight suite passed 10/10, 10.503 s, exit 0. The existing actual Windows native report (build-tools/host-20261229-184508-776-8ff117d9/native-report.json, SHA-256 4f6635e040ea1a7320a90d94ea8cb84a8ddd114dc10ad944091bbe642a123ee0) then matched all 139 corrected oracle states, exit 0. That report was generated from the pre-correction snapshot and is not a fresh final-source build acceptance. The 84 pre-W7 fixtures remain byte-identical.
+
+## Pending parent-owned final native acceptance
 
 Compile/run the generated authored corpus and check the actual report bytes on Windows and Android ARM64 separately, using:
 

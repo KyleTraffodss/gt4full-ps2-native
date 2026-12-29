@@ -259,8 +259,8 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual(f["expected"]["fault_pc"],0x00100004)
             self.assertEqual(f["expected"]["steps"],0)
             self.assertEqual(derive(f)[0][2],0)
-        for ident in ("A52_unsupported_dmult","A52_unsupported_mult1"):
-            self.assertEqual(c[ident]["expected"]["fault"],"UNSUPPORTED_OPCODE")
+        self.assertEqual(c["A52_unsupported_dmult"]["expected"]["fault"],"UNSUPPORTED_SPECIAL")
+        self.assertEqual(c["A52_unsupported_mult1"]["expected"]["fault"],"UNSUPPORTED_OPCODE")
 
     def test_w7_arithmetic_literal_math(self):
         # Independent Python integer arithmetic checks every simple W7

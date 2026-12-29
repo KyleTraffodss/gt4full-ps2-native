@@ -180,3 +180,24 @@ check using the aggregate window service confirmed the foreground app.
 W11 only allows the CPU actions at NONE or LIGHT. Previous thermal stops
 remain historical results. W12 separates the manual single-test battery
 gate from the existing sustained renderer gate. See docs/W12_DEVICE.md.
+
+### W12 verified on ARM64 (source 98887663e0f3f4177e88719836de28cf919df6d3)
+
+- Solo, zero subagents. Python exit 0, 170 PASS and 2 Windows symlink
+  privilege skips. Java thermal/pacing and report tests exit 0. Windows
+  x86_64 build exit 0, 210 pinned blobs, 195/195 states, 25/25 software
+  frames (16000 pixels) matched. Shard digests unchanged from W11.
+- Android 0.12.0 build exit 0. Debug v3 and arm64-v8a machine 183 PASS.
+  APK SHA-256 a0f6cd6f3b7b1e777f2f20d9ee7205bd4c3cd345e2169323327fa98b93eade43.
+  Native library unchanged from W11, SHA-256
+  3c0c42a6fbe8d6efef140b8cef3946e29203522ddba788eeca3fc434f5c2a2b7.
+- Installed update with matching on-device APK digest and successful launch.
+  Physical UI runs produced three fresh private receipts with distinct IDs
+  and exact host bytes, 195/195 verified by the independent oracle, exit 0.
+  104 OK, 43 intentional runtime faults, 48 translation rejections.
+  HLE 46/46 PASS. Private 70-byte slot contents matched the authored
+  encoding. Frame digests matched after movement, saving and loading and
+  again after force-stop and cold launch. Details in docs/W12_DEVICE.md.
+- Sampled battery remained in the 39.8 to 40.4 C range during W12 checks.
+  Continuous rendering and profiling were excluded. No retail title boot,
+  native gameplay FPS, full UDF support or real game save claim.

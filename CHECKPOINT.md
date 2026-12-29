@@ -128,3 +128,10 @@ SEVERE before installation. No retail or performance evidence.
   Native library d1398fcbda33e37b0e3cfee9554ff69c86dd3e617022746d712f20f6e8dede90.
   Repeat thermal preflights MODERATE then SEVERE vetoed physical work.
   No installation or device performance measurement this wave.
+
+## W11 source integration
+
+Solo continuation. Added the A65 authored HLE input to GIF framebuffer path,
+SLLV, A66 mask and reserved cases, and a private replay slot. See
+docs/W11_HOMEBREW.md. The 195-entry suite now requires three partitions.
+The first two retain W10 byte equivalence as a mandatory host check.

@@ -9,12 +9,40 @@
 #include <optional>
 #include "hle/guest_bridge.hpp"
 #include "graphics/gif_packet.hpp"
+#include "graphics/soft_raster.hpp"
+#include <cstring>
+#include <utility>
 namespace {
 using u64=std::uint64_t; using u32=std::uint32_t;
 constexpr u64 DATA=0x00200000ULL, RET=0x00300000ULL;
 constexpr unsigned SIZE=4096, LIMIT=100000;
 constexpr u64 sx(u64 v,unsigned bits){u64 mask=(u64(1)<<bits)-1;v&=mask;return (v&(u64(1)<<(bits-1)))?v|~mask:v;}
+struct FrameIO {
+  unsigned x;
+  compat::raster::Result frame;
+  bool complete=false;
+};
 struct State {
+  FrameIO* output=nullptr;
+  bool inject_axis(){
+    namespace hle=compat::synthetic_hle;
+    hle::Request request{};
+    request.service=static_cast<u32>(hle::Service::input_inject);
+    request.input.sequence=1;
+    request.input.x=output?static_cast<int>(output->x):12;
+    return bridge_runtime && bridge_runtime->invoke(request).status==hle::Status::ok;
+  }
+  void harness_frame(){
+    const u64 address=get(4),length=get(5);
+    if(!bridge_runtime || address<DATA || length>SIZE || address-DATA>SIZE-length){
+      fail("FRAME_SPAN",pc);return;
+    }
+    auto frame=compat::raster::render_packet(mem.data()+(address-DATA),length,
+        {32,20,0,0,{16,24,40,255}},{640,4096,32,96});
+    if(frame.status!=compat::raster::Status::ok){fail("FRAME_INVALID",pc);return;}
+    set(2,0);set(3,frame.pixels_written);
+    if(output)output->frame=std::move(frame);
+  }
   std::array<u64,32> r{}; std::array<unsigned char,SIZE> mem{};
   // Pipeline-0 low64 scalar state. Zero is a synthetic fixture initializer,
   // not a claim about the initial contents of real EE hardware.
@@ -137,6 +165,11 @@ constexpr u64 sar64(u64 x,unsigned n){
 constexpr bool slt(u64 a,u64 b){return (a^0x8000000000000000ULL)<(b^0x8000000000000000ULL);}
 std::string hex64(u64 v,unsigned width){std::ostringstream o;o<<std::hex<<std::setw(width)<<std::setfill('0')<<v;return o.str();}
 std::string record(const char* id,State const&s,const char* status,const char* diag=nullptr){
+  if(s.output){
+    s.output->complete=!s.faulted && !diag && std::strcmp(status,"ok")==0 &&
+                        s.output->frame.pixels.size()==640;
+    return {};
+  }
   std::ostringstream o;o<<"{\"id\":\""<<id<<"\",\"status\":\""<<status<<"\",\"regs\":[";
   for(unsigned i=0;i<32;i++){if(i)o<<',';o<<'\"'<<hex64(s.get(i),16)<<'\"';}
   o<<"],\"memory_hex\":\"";for(auto b:s.mem)o<<hex64(b,2);o<<"\",\"fault_pc\":";

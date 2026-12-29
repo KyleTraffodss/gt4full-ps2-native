@@ -12,6 +12,8 @@ extern "C" const char* ps2_aot_run_suite();
 extern "C" unsigned ps2_aot_shard_count();
 extern "C" const char* ps2_aot_run_shard(unsigned index);
 
+extern "C" bool ps2_aot_frame(unsigned x,unsigned char* dst,unsigned size);
+
 namespace {
 // Canonical unsigned decimal only: no sign, whitespace, leading zeros,
 // alternate bases, partial consumption, or arithmetic wrap.
@@ -45,6 +47,15 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
+        if (argc == 3 && std::strcmp(argv[1],"--frame")==0) {
+            unsigned x=0;
+            unsigned char rgba[2560];
+            if (!parse_index(argv[2],x) || !ps2_aot_frame(x,rgba,sizeof rgba)) {
+                std::fputs("Frame unavailable or invalid axis\n",stderr);
+                return 2;
+            }
+            return std::fwrite(rgba,1,sizeof rgba,stdout)==sizeof rgba && !std::fflush(stdout)?0:3;
+        }
         const char* json = nullptr;
         if (argc == 1) {
             json = ps2_aot_run_suite();
@@ -64,7 +75,7 @@ int main(int argc, char** argv) {
             }
             json = ps2_aot_run_shard(index);
         } else {
-            std::fputs("Usage: ps2kit-host [--shard-count | --shard INDEX]\n", stderr);
+            std::fputs("Usage: ps2kit-host [--shard-count | --shard INDEX | --frame X]\n", stderr);
             return 2;
         }
         if (json == nullptr) {

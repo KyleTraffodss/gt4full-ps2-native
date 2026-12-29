@@ -36,6 +36,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.ProgressBar;
 import android.widget.Spinner;
+import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.AdapterView;
 import java.io.InputStream;
@@ -96,6 +97,11 @@ public final class MainActivity extends Activity {
     private volatile boolean ended=false;
     private boolean libraryLoaded;
     private String libraryError;
+    private int frameX=12;
+    private TextView frameStatus;
+    private ImageView frameView;
+    private final List<Button> frameButtons=new ArrayList<>();
+    private native byte[] nativeFrame(int x);
     private Spinner partition;
     private int shardCount;
     private String lastReportName="fixture-results.json";
@@ -116,6 +122,7 @@ public final class MainActivity extends Activity {
         if(getSharedPreferences("diagnostic-thermal",MODE_PRIVATE).getBoolean("paused",false))
             thermalGuard.restorePause();
         if(state!=null){
+            frameX=Math.max(0,Math.min(24,state.getInt("frame-x",12)));
             int cap=state.getInt("target-fps",FramePacer.DEFAULT_FPS);
             if(FramePacer.validFps(cap))targetFps=cap;
             if(state.getBoolean("thermal-paused",false))thermalGuard.restorePause();
@@ -216,6 +223,7 @@ public final class MainActivity extends Activity {
         layout.addView(label("Authored synthetic fixtures only. Not GT4, not a playable PS2 runtime. App results need independent expected-state verification.",14));
         partition=new Spinner(this);partition.setContentDescription("Fixture partition");layout.addView(partition);
         run=new Button(this);run.setText("Run native fixtures");layout.addView(run);run.setOnClickListener(v->runNative());run.setEnabled(false);
+        buildFramePanel(layout);
         report=label("Preparing native library in background.",14);
         report.setTextIsSelectable(true);report.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);layout.addView(report);
         exportReport=new Button(this);exportReport.setText("Export last raw report (JSON)");layout.addView(exportReport);
@@ -229,6 +237,72 @@ public final class MainActivity extends Activity {
         hleReport=label("Preparing native library in background.",14);
         hleReport.setTextIsSelectable(true);hleReport.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         layout.addView(hleReport);
+    }
+    private void buildFramePanel(LinearLayout layout){
+        layout.addView(label("AOT input demo  -  32 x 20 software pixels",16));
+        LinearLayout controls=new LinearLayout(this);
+        layout.addView(controls);
+        for(String action:new String[]{"Left","Draw","Right","Save","Load"}){
+            Button button=new Button(this);
+            button.setText(action);button.setTextSize(12);button.setAllCaps(false);
+            button.setPadding(0,0,0,0);
+            button.setContentDescription("Frame "+action);
+            button.setOnClickListener(v->runFrame(action));
+            controls.addView(button,new LinearLayout.LayoutParams(0,dp(48),1));
+            frameButtons.add(button);
+        }
+        frameView=new ImageView(this);
+        frameView.setVisibility(View.GONE);
+        frameView.setContentDescription("Synthetic framebuffer");
+        layout.addView(frameView,new LinearLayout.LayoutParams(-1,dp(160)));
+        frameStatus=label("Draw a frame or move the triangle. Save uses one private demo slot.",13);
+        layout.addView(frameStatus);
+    }
+    private void runFrame(String action){
+        if(operationBusy()||!libraryLoaded||!safeForTest(frameStatus))return;
+        final int delta="Left".equals(action)?-1:"Right".equals(action)?1:0;
+        final int requested=Math.max(0,Math.min(24,frameX+delta));
+        nativeBusy=true;updateControls();
+        worker.execute(()->{
+            try{
+                AtomicFile slot=new AtomicFile(new File(getFilesDir(),"demo-frame-v1.dat"));
+                byte[] previous="Load".equals(action)?readReport(slot,FrameSlot.SIZE):null;
+                int axis=previous==null?requested:FrameSlot.decode(previous);
+                byte[] raw=nativeFrame(axis);
+                byte[] encoded=FrameSlot.encode(axis,raw);
+                if(previous!=null&&!MessageDigest.isEqual(previous,encoded))
+                    throw new IOException("Replayed pixels differ from saved frame");
+                if("Save".equals(action)){
+                    FileOutputStream stream=slot.startWrite();
+                    try{
+                        stream.write(encoded);
+                        slot.finishWrite(stream);
+                    }catch(IOException|RuntimeException error){slot.failWrite(stream);throw error;}
+                    if(!MessageDigest.isEqual(encoded,readReport(slot,FrameSlot.SIZE)))
+                        throw new IOException("Demo slot readback mismatch");
+                }
+                int[] colors=new int[640];
+                for(int i=0;i<colors.length;i++){
+                    int k=4*i;
+                    colors[i]=Color.argb(raw[k+3]&255,raw[k]&255,raw[k+1]&255,raw[k+2]&255);
+                }
+                Bitmap bitmap=Bitmap.createBitmap(colors,32,20,Bitmap.Config.ARGB_8888);
+                String digest=hexSha256(raw);
+                String result=action+"  -  x = "+axis+"  -  RGBA SHA-256 "+digest;
+                Log.i("PS2Kit","FRAME_DONE action="+action+" x="+axis+" sha256="+digest);
+                ui.post(()->{if(!ended){
+                    frameX=axis;
+                    android.graphics.drawable.BitmapDrawable image=
+                            new android.graphics.drawable.BitmapDrawable(getResources(),bitmap);
+                    image.setFilterBitmap(false);
+                    frameView.setImageDrawable(image);frameView.setVisibility(View.VISIBLE);
+                    frameStatus.setText(result);nativeBusy=false;updateControls();
+                }});
+            }catch(Exception|LinkageError e){
+                String error="Frame failed. "+boundedMessage(e);
+                ui.post(()->{if(!ended){frameStatus.setText(error);nativeBusy=false;updateControls();}});
+            }
+        });
     }
     private void buildStoragePage(LinearLayout layout){
         layout.addView(label("Shared storage",21));
@@ -530,6 +604,7 @@ public final class MainActivity extends Activity {
     private void updateControls(){
         boolean blocked=operationBusy();
         for(Button b:storageButtons)b.setEnabled(!blocked);
+        for(Button b:frameButtons)b.setEnabled(libraryLoaded&&!libraryLoading&&!blocked);
         partition.setEnabled(libraryLoaded&&!libraryLoading&&!blocked);
         run.setEnabled(libraryLoaded&&!libraryLoading&&!blocked);
         runHle.setEnabled(libraryLoaded&&!libraryLoading&&!blocked);
@@ -869,6 +944,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out){
         out.putInt("page",currentPage);out.putInt("resolution",logicalResolution);
         out.putBoolean("gpu-mode",gpuMode);out.putBoolean("picker-pending",pickerPending);
+        out.putInt("frame-x",frameX);
         out.putInt("partition",partition.getSelectedItemPosition());
         out.putInt("target-fps",targetFps);out.putBoolean("thermal-paused",thermalGuard.paused());
         super.onSaveInstanceState(out);

@@ -19,14 +19,22 @@ REQUIRED = {
     "tests/test_aot_fixtures.py",
     "runtime/hle/services.hpp", "runtime/hle/services.cpp",
     "runtime/hle/guest_bridge.hpp", "runtime/hle/guest_bridge.cpp",
+    "runtime/graphics/gs_state.hpp", "runtime/graphics/gs_state.cpp",
+    "runtime/graphics/soft_raster.hpp", "runtime/graphics/soft_raster.cpp",
     "runtime/graphics/gif_packet.hpp", "runtime/graphics/gif_packet.cpp",
 }
 RUNTIME = {
+    "softRaster": r"graphics\soft_raster.cpp",
+    "gsState": r"graphics\gs_state.cpp",
     "hleServices": r"hle\services.cpp",
     "hleGuestBridge": r"hle\guest_bridge.cpp",
     "gifPacket": r"graphics\gif_packet.cpp",
 }
 ANDROID_NEW = {
+    "softRaster": r"runtime\graphics\soft_raster.cpp",
+    "softRasterHeader": r"runtime\graphics\soft_raster.hpp",
+    "gsState": r"runtime\graphics\gs_state.cpp",
+    "gsStateHeader": r"runtime\graphics\gs_state.hpp",
     "hleGuestBridge": r"runtime\hle\guest_bridge.cpp",
     "hleGuestBridgeHeader": r"runtime\hle\guest_bridge.hpp",
     "gifPacket": r"runtime\graphics\gif_packet.cpp",
@@ -89,7 +97,7 @@ class BuildLinkContractTests(unittest.TestCase):
             "runtime/aot/runtime_preamble.inc", "runtime/host_runner.cpp",
             "tests/test_aot_fixtures.py",
         }
-        self.assertEqual(len(native), 6)
+        self.assertEqual(len(native), 10)
         for path in sorted(native):
             with self.subTest(path=path):
                 self.assert_rejected(self.archive_entries([path]),

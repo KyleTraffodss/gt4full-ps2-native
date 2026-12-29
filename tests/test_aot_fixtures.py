@@ -11,7 +11,7 @@ BASE = Path(__file__).resolve().parents[1] / "fixtures" / "aot"
 MASK = (1 << 64) - 1
 SENTINEL = 0x00300000
 DATA_SIZE = 4096
-FIXTURE_COUNT = 192
+FIXTURE_COUNT = 195
 
 def integer(v):
     if type(v) is int:
@@ -120,6 +120,21 @@ def verify_shards(parts, legacy=None):
     return verify_result({"fixtures":rows})
 
 
+def pixel_oracle(axis):
+    # Independent scanlines for the 8x8 flat triangle, baseline and point.
+    pixels=bytearray([16,24,40,255]*640)
+    def set_pixel(x,y,color):
+        at=4*(32*y+x)
+        pixels[at:at+4]=bytes(color)
+    for y,width in enumerate((7,6,5,4,3,2,1),6):
+        for x in range(axis,axis+width):
+            set_pixel(x,y,(255,186,64,255))
+    for x in range(32):
+        set_pixel(x,17,(54,155,176,255))
+    set_pixel(axis+4,3,(255,246,242,255))
+    return bytes(pixels)
+
+
 def native_shards(exe, out):
     def run(*args, code=0):
         r=subprocess.run([str(exe), *args], capture_output=True, timeout=60)
@@ -136,6 +151,20 @@ def native_shards(exe, out):
     parts=[run("--shard",str(i)) for i in range(count)]
     legacy=run(code=0 if FIXTURE_COUNT<=192 else 2) or None
     total=verify_shards(parts,legacy)
+    w10=b'{"fixtures":['+b",".join(r[13:-2] for r in parts[:2])+b"]}"
+    if hashlib.sha256(w10).hexdigest()!="f99c8e30ae49be7fbb431892c04978b63c9aa877a4a798679fd3147f2a53834e":
+        raise AssertionError("legacy W10 bytes changed")
+    for axis in ("-1","25","4294967295"):
+        run("--frame",axis,code=2)
+    hashes={}
+    for axis in range(25):
+        frame=run("--frame",str(axis))
+        if frame!=pixel_oracle(axis):
+            raise AssertionError(f"frame mismatch at axis {axis}")
+        (out/f"frame-{axis}.rgba").write_bytes(frame)
+        hashes[axis]=hashlib.sha256(frame).hexdigest()
+    (out/"frames.json").write_text(json.dumps(hashes,indent=2))
+    print("PASS 25 frames, 16000 RGBA pixels",hashes[12])
     if legacy is not None:
         (out/"native-report.json").write_bytes(legacy)
     manifest=[]
@@ -155,7 +184,7 @@ class FixtureTests(unittest.TestCase):
     def test_corpus(self):
         corpus=load_corpus()
         self.assertEqual(len(corpus),FIXTURE_COUNT)
-        self.assertEqual({n.split("_")[0] for n in corpus},{f"A{i:02}" for i in range(1,65)})
+        self.assertEqual({n.split("_")[0] for n in corpus},{f"A{i:02}" for i in range(1,67)})
         earlier={name for name in corpus if int(name.split("_")[0][1:])<=28}
         self.assertEqual(len(earlier),43)
         w5={name for name in corpus if 29<=int(name.split("_")[0][1:])<=44}
@@ -174,16 +203,20 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(len(w8),40)
         self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in w8),
                          {"ok":26,"fault":6,"rejected":8})
-        w9=set(corpus)-(original|w7|w8)
+        extra={"A65_input_frame","A66_sllv_mask","A66_sllv_reserved"}
+        self.assertTrue(extra<=corpus.keys())
+        w9=set(corpus)-(original|w7|w8|extra)
         self.assertEqual(len(w9),13)
         self.assertTrue(all(60<=int(n.split("_")[0][1:])<=64 for n in w9))
         self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in w9),
                          {"ok":9,"rejected":4})
         opt_in={n for n,f in corpus.items() if "bridge_mode" in f}
-        self.assertEqual(opt_in,w9-{"A60_hle_opt_in_required","A60_gif_opt_in_required"})
+        self.assertEqual(opt_in,{"A65_input_frame"}|w9-{"A60_hle_opt_in_required","A60_gif_opt_in_required"})
         self.assertTrue(all(corpus[n]["bridge_mode"]=="synthetic-host-services-v1" for n in opt_in))
-        self.assertEqual(Counter(f["expected"]["status"] for f in corpus.values()),
+        self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in set(corpus)-extra),
                          {"ok":102,"fault":43,"rejected":47})
+        self.assertEqual(Counter(f["expected"]["status"] for f in corpus.values()),
+                         {"ok":104,"fault":43,"rejected":48})
         legacy={name for name in corpus if int(name.split("_")[0][1:])<=13}
         self.assertEqual(legacy,{
             "A01_wrap_zero","A02_shift_compare","A03_load_store",
@@ -765,6 +798,20 @@ class FixtureTests(unittest.TestCase):
                 row["steps"]=e["steps"]
             rows.append(row)
         return rows
+
+    def test_input_frame_abi(self):
+        c=load_corpus()
+        f=c["A65_input_frame"]
+        regs,mem=derive(f)
+        self.assertEqual(regs[2:6],[0,61,0x200080,208])
+        self.assertEqual(regs[8:13],[12,192,4,320,256])
+        self.assertEqual(mem[:4],bytes.fromhex("20f10000"))
+        self.assertEqual((mem[88],mem[96],mem[116]),(1,1,12))
+        self.assertEqual([int.from_bytes(mem[i:i+2],"little") for i in (176,192,208,320)],
+                         [12*16,20*16,12*16,16*16])
+        self.assertEqual(derive(c["A66_sllv_mask"])[0][9],0xffffffff80000000)
+        self.assertEqual(c["A66_sllv_reserved"]["expected"]["fault"],"RESERVED_ENCODING")
+        self.assertEqual(len(set(pixel_oracle(x) for x in range(25))),25)
 
     def test_partition_integrity(self):
         rows=self.oracle_rows()

@@ -157,9 +157,9 @@ class Adversarial(unittest.TestCase):
         mode=build.BRIDGE_MODE
         self.assertEqual(mode,"synthetic-host-services-v1")
         regs=[0]*32;regs[31]=build.RETURN;data=bytes(4096)
-        words=(0x03fffe0d,0x03fffe4d)
-        names=("HARNESS_HLE","HARNESS_GIF")
-        calls=("s.harness_hle();","s.harness_gif();")
+        words=(0x03fffe0d,0x03fffe4d,0x03fffecd)
+        names=("HARNESS_HLE","HARNESS_GIF","HARNESS_FRAME")
+        calls=("s.harness_hle();","s.harness_gif();","s.harness_frame();")
         for word,name,call in zip(words,names,calls):
             with self.subTest(word=word):
                 # The unmodified MIPS BREAK semantics are NOT modeled.
@@ -200,7 +200,7 @@ class Adversarial(unittest.TestCase):
         controls=(0x08040002,0x0c040002,0x03e00008,0x0100f809,
                   self.branch_word(4,0,0,1),self.branch_word(0x15,0,0,1))
         for control in controls:
-            for word in (0x03fffe0d,0x03fffe4d):
+            for word in (0x03fffe0d,0x03fffe4d,0x03fffecd):
                 with self.subTest(control=control,word=word):
                     code,report=aot.emit("delay",0,[control,word,0],regs,data,mode)
                     self.assertEqual((report["status"],report["fault"],report["fault_pc"]),

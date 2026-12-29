@@ -34,13 +34,17 @@ $hleServices=Join-Path $root 'runtime\hle\services.cpp'
 $hleServicesHeader=Join-Path $root 'runtime\hle\services.hpp'
 $hleGuestBridge=Join-Path $root 'runtime\hle\guest_bridge.cpp'
 $hleGuestBridgeHeader=Join-Path $root 'runtime\hle\guest_bridge.hpp'
+$gsState=Join-Path $root 'runtime\graphics\gs_state.cpp'
+$gsStateHeader=Join-Path $root 'runtime\graphics\gs_state.hpp'
+$softRaster=Join-Path $root 'runtime\graphics\soft_raster.cpp'
+$softRasterHeader=Join-Path $root 'runtime\graphics\soft_raster.hpp'
 $gifPacket=Join-Path $root 'runtime\graphics\gif_packet.cpp'
 $gifPacketHeader=Join-Path $root 'runtime\graphics\gif_packet.hpp'
 $runtimePreamble=Join-Path $root 'runtime\aot\runtime_preamble.inc'
 $hleSelftest=Join-Path $root 'runtime\hle\selftest.cpp'
 $hleSelftestHeader=Join-Path $root 'runtime\hle\selftest.hpp'
 $pack=Join-Path $root 'scripts\package_apk.py'
-foreach($path in @($jar,$clang,$readelf,$objdump,$javac,$keytool,$jarTool,$aapt,$d8,$zipalign,$signer,$manifest,$fixtureBuilder,$translator,$bridge,$gpuTimer,$gpuTimerRing,$hleBridge,$hleServices,$hleServicesHeader,$hleGuestBridge,$hleGuestBridgeHeader,$gifPacket,$gifPacketHeader,$runtimePreamble,$hleSelftest,$hleSelftestHeader,$pack)) {
+foreach($path in @($jar,$clang,$readelf,$objdump,$javac,$keytool,$jarTool,$aapt,$d8,$zipalign,$signer,$manifest,$fixtureBuilder,$translator,$bridge,$gpuTimer,$gpuTimerRing,$hleBridge,$hleServices,$hleServicesHeader,$hleGuestBridge,$hleGuestBridgeHeader,$gsState,$gsStateHeader,$softRaster,$softRasterHeader,$gifPacket,$gifPacketHeader,$runtimePreamble,$hleSelftest,$hleSelftestHeader,$pack)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {throw "Missing required file: $path"}
 }
 $javaSrc=@(Get-ChildItem -LiteralPath (Join-Path $app 'java') -Recurse -File -Filter '*.java' | Sort-Object FullName | ForEach-Object FullName)
@@ -61,7 +65,7 @@ $androidNs='http://schemas.android.com/apk/res/android'
 $versionCode=$manifestXml.manifest.GetAttribute('versionCode',$androidNs)
 $versionName=$manifestXml.manifest.GetAttribute('versionName',$androidNs)
 if($manifestXml.manifest.package -ne 'org.dot.ps2kit' -or $versionCode -notmatch '^[1-9][0-9]*$' -or $versionName -notmatch '^[A-Za-z0-9._-]+$'){throw 'Explicit normal package/versionCode/versionName required in AndroidManifest.xml'}
-$sourcePaths=@($manifest,$bridge,$gpuTimer,$gpuTimerRing,$hleBridge,$hleServices,$hleServicesHeader,$hleGuestBridge,$hleGuestBridgeHeader,$gifPacket,$gifPacketHeader,$runtimePreamble,$hleSelftest,$hleSelftestHeader,$fixtureBuilder,$translator,(Join-Path $PSScriptRoot 'build-android.ps1'),$pack)+$javaSrc+@(Get-ChildItem -LiteralPath $fixtures -File -Filter '*.json' | Sort-Object FullName | ForEach-Object FullName)+@(Get-ChildItem -LiteralPath (Join-Path $root 'runtime') -Recurse -File | Sort-Object FullName | ForEach-Object FullName)
+$sourcePaths=@($manifest,$bridge,$gpuTimer,$gpuTimerRing,$hleBridge,$hleServices,$hleServicesHeader,$hleGuestBridge,$hleGuestBridgeHeader,$gsState,$gsStateHeader,$softRaster,$softRasterHeader,$gifPacket,$gifPacketHeader,$runtimePreamble,$hleSelftest,$hleSelftestHeader,$fixtureBuilder,$translator,(Join-Path $PSScriptRoot 'build-android.ps1'),$pack)+$javaSrc+@(Get-ChildItem -LiteralPath $fixtures -File -Filter '*.json' | Sort-Object FullName | ForEach-Object FullName)+@(Get-ChildItem -LiteralPath (Join-Path $root 'runtime') -Recurse -File | Sort-Object FullName | ForEach-Object FullName)
 $resDir=Join-Path $app 'res'
 if(Test-Path -LiteralPath $resDir -PathType Container){$sourcePaths+=@(Get-ChildItem -LiteralPath $resDir -Recurse -File | Sort-Object FullName | ForEach-Object FullName)}
 $sourceHashes=$sourcePaths | Sort-Object -Unique | ForEach-Object { [PSCustomObject]@{path=$_.Substring($root.Length+1).Replace('\','/'); sha256=(Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash} }
@@ -77,7 +81,7 @@ $translation=Get-Content -LiteralPath (Join-Path $generatedDir 'translation_mani
 if((Get-FileHash -LiteralPath $generated -Algorithm SHA256).Hash -ne $translation.cpp_sha256){throw 'Generated source SHA mismatch'}
 "Generated C++ SHA256=$($translation.cpp_sha256)" | Add-Content -LiteralPath $log
 $lib=Join-Path $out 'libps2kit.so'
-Run $clang @('--target=aarch64-linux-android28','-std=c++17','-O2','-shared','-fPIC','-fno-omit-frame-pointer',('-ffile-prefix-map='+$root+'=.'),('-ffile-prefix-map='+$out+'=./build'),'-static-libstdc++','-Wl,--no-undefined','-Wl,-z,max-page-size=16384','-o',$lib,'-I',(Split-Path -Parent $generated),'-I',(Join-Path $root 'runtime'),$bridge,$gpuTimer,$hleBridge,$hleServices,$hleGuestBridge,$gifPacket,$hleSelftest,$generated,'-llog','-landroid','-lEGL','-lGLESv2')
+Run $clang @('--target=aarch64-linux-android28','-std=c++17','-O2','-shared','-fPIC','-fno-omit-frame-pointer',('-ffile-prefix-map='+$root+'=.'),('-ffile-prefix-map='+$out+'=./build'),'-static-libstdc++','-Wl,--no-undefined','-Wl,-z,max-page-size=16384','-o',$lib,'-I',(Split-Path -Parent $generated),'-I',(Join-Path $root 'runtime'),$bridge,$gpuTimer,$hleBridge,$hleServices,$hleGuestBridge,$gsState,$softRaster,$gifPacket,$hleSelftest,$generated,'-llog','-landroid','-lEGL','-lGLESv2')
 $elfHeader=@(& $readelf '-h' $lib 2>&1)
 $elfHeader | Add-Content -LiteralPath $log
 if($LASTEXITCODE -ne 0 -or ($elfHeader -join ' ') -notmatch 'Machine:\s+AArch64' -or ($elfHeader -join ' ') -notmatch 'Class:\s+ELF64'){throw 'Expected ELF64 AArch64 native library'}

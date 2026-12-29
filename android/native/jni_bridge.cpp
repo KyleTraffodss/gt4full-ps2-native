@@ -89,3 +89,22 @@ Java_org_dot_ps2kit_MainActivity_nativeRunFixtureShard(JNIEnv* env, jobject, jin
         return fail(env, "Native AOT partition threw an unknown exception");
     }
 }
+
+extern "C" bool ps2_aot_frame(unsigned x,unsigned char* dst,unsigned size);
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_org_dot_ps2kit_MainActivity_nativeFrame(JNIEnv* env, jobject, jint axis) {
+    try {
+        unsigned char rgba[32*20*4];
+        if (axis<0 || !ps2_aot_frame(static_cast<unsigned>(axis),rgba,sizeof rgba)) {
+            fail(env,"Frame input or AOT execution failed");
+            return nullptr;
+        }
+        auto result=env->NewByteArray(sizeof rgba);
+        if (result) env->SetByteArrayRegion(result,0,sizeof rgba,reinterpret_cast<const jbyte*>(rgba));
+        return result;
+    } catch (...) {
+        fail(env,"Native frame execution failed");
+        return nullptr;
+    }
+}

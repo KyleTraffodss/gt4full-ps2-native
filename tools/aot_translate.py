@@ -33,9 +33,10 @@ class Reject(Exception):
         self.pc=pc;self.word=word;self.reason=reason
         super().__init__(f"{reason} pc={pc:08x} word={word:08x}")
 
-# Two exact synthetic harness BREAK words, recognized ONLY by explicit
+# Exact synthetic harness BREAK words, recognized ONLY by explicit
 # fixture mode. Every other BREAK and syscall remains unsupported.
-HARNESS_WORDS={0x03fffe0d:("HARNESS_HLE","s.harness_hle();if(s.faulted)goto fault;"),
+HARNESS_WORDS={0x03fffecd:("HARNESS_FRAME","s.harness_frame();if(s.faulted)goto fault;"),
+               0x03fffe0d:("HARNESS_HLE","s.harness_hle();if(s.faulted)goto fault;"),
                0x03fffe4d:("HARNESS_GIF","s.harness_gif();if(s.faulted)goto fault;")}
 HARNESS_OPS={name for name,_ in HARNESS_WORDS.values()}
 
@@ -55,6 +56,9 @@ def dec(word,pc,mode=None):
     err=lambda reason: (_ for _ in ()).throw(Reject(pc,word,reason))
     if word==0: return ("nop","")
     if op==0:
+        if fn==4:
+            if sh: err("RESERVED_ENCODING")
+            return "SLLV",setr(rd,sx32(f"u32({b})<<u32({a}&31u)"))
         if fn in (0,2,3):
             if rs: err("RESERVED_ENCODING")
             val={0:f"u32({b})<<{sh}",2:f"u32({b})>>{sh}",3:f"sar32(u32({b}),{sh})"}[fn]
@@ -178,11 +182,16 @@ def emit(id,idx,words,regs,data,mode=None):
                 if decoded[i+1][0] in HARNESS_OPS:raise Reject(pc+4,words[i+1],"HARNESS_IN_DELAY_SLOT")
                 dest=arg[2] if name in BRANCH else arg if name in {"J","JAL"} else None
                 if dest is not None and not target(dest):raise Reject(pc,words[i],"STATIC_TARGET_UNMAPPED")
-        lines=[f"std::string run_{idx}(){{"]+setup
+        frame=any(op=="HARNESS_FRAME" for op,_ in decoded)
+        signature=f"frame_{idx}(FrameIO* io)" if frame else f"run_{idx}()"
+        lines=[f"std::string {signature}{{"]+setup
+        if frame: lines.append("s.output=io;")
         # Do not initialize services on the static rejection path or any
         # legacy fixture. Mount exactly once before an enabled fixture runs.
         if mode==BRIDGE_MODE:
             lines.append(f'if(!s.enable_bridge())return record("{id}",s,"fault");')
+        if frame:
+            lines.append(f'if(!s.inject_axis()){{s.fail("FRAME_INPUT",0x00100000u);return record("{id}",s,"fault");}}')
         lines+=["u64 indirect=0; u32 indirect_pc=0; bool taken=false;",f"goto {label(TEXT)};"]
         def jump(pc):
             return f"goto {label(pc)};" if target(pc) else f's.fail("FALLTHROUGH_UNMAPPED",{pc}u);goto fault;'
@@ -219,6 +228,7 @@ def emit(id,idx,words,regs,data,mode=None):
             lines += [f"case {p}u: goto {label(p)};" for p in range(TEXT,end,4)]
             lines.append('default:s.fail("INDIRECT_TARGET_UNMAPPED",indirect_pc);goto fault;}')
         lines += [f'fault:return record("{id}",s,"fault");','}']
+        if frame: lines.append(f"std::string run_{idx}(){{return frame_{idx}(nullptr);}}")
         return "\n".join(lines),{"id":id,"status":"translated","instructions":names}
     except Reject as e:
         lines=[f"std::string run_{idx}(){{"]+setup+[f"s.pc={e.pc}u;",f'return record("{id}",s,"rejected","{e.reason}");','}']
@@ -313,6 +323,20 @@ def main():
         if mode is not None: entry["bridge_mode"]=mode
         source.append(cpp);report.append({**entry,"elf_sha256":f["elf_sha256"]})
     source+=emit_report_api(len(report))
+    frames=[i for i,row in enumerate(report)
+            if any(ins["op"]=="HARNESS_FRAME" for ins in row.get("instructions",[]))]
+    source.append('extern "C" bool ps2_aot_frame(unsigned x,unsigned char* dst,unsigned size){')
+    if len(frames)==1:
+        source+=[
+            "static_assert(sizeof(compat::raster::Pixel)==4);",
+            "if(!dst||size!=2560||x>24)return false;",
+            "FrameIO io{x,{},false};",
+            f"frame_{frames[0]}(&io);",
+            "if(!io.complete)return false;",
+            "std::memcpy(dst,io.frame.pixels.data(),size);return true;"]
+    else:
+        source.append("return false;")
+    source.append("}")
     a.out.mkdir(exist_ok=True,parents=True)
     payload=("\n".join(source)+"\n").encode("utf-8")
     atomic_write(a.out/"aot_suite.cpp",payload)

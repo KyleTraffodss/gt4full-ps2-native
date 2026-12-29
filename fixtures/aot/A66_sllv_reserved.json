@@ -1,0 +1,17 @@
+{
+  "id": "A66_sllv_reserved",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x01484844"
+  ],
+  "initial_regs": {},
+  "data_hex": "",
+  "expected": {
+    "status": "rejected",
+    "regs": {},
+    "memory_patches": [],
+    "fault": "RESERVED_ENCODING",
+    "fault_pc": 1048576,
+    "steps": 0
+  }
+}

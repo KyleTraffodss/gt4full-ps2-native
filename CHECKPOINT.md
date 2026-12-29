@@ -164,3 +164,9 @@ The first two retain W10 byte equivalence as a mandatory host check.
   and sustained performance remain unverified for this build. W10 depth
   comparison still fails. No retail boot, full UDF loading, complete GS,
   commercial save or 1080p performance claim.
+
+### W11 device gate after reconnect
+
+One transport returned. The first guarded preflight read SEVERE (3).
+The local driver stopped with exit 1 before install or launch. No further
+workload attempted. Wait for stable NONE or LIGHT before physical testing.

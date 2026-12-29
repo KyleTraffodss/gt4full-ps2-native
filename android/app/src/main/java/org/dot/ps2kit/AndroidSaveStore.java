@@ -2,6 +2,7 @@ package org.dot.ps2kit;
 
 import android.content.Context;
 import android.content.ContentResolver;
+import android.content.UriPermission;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
@@ -391,24 +392,37 @@ public final class AndroidSaveStore {
             return "Exported folder-v1 "+name+", payload readback verified; in-game verification NOT RUN.";
         }
     }
+    private static final class PsuExport {
+        final String name;
+        final Uri uri;
+        final byte[] archive;
+        PsuExport(String name, Uri uri, byte[] archive) {
+            this.name=name; this.uri=uri; this.archive=archive;
+        }
+    }
+    private PsuExport exportPsuArtifact(String slot,Uri savegameDir,String rootName,String name)throws Exception{
+        validateSaf(savegameDir,true); File s=slot(slot); Payload p=load(s,currentPointer(s));
+        // Explicit root name is mandatory. Both ordinary export and synthetic
+        // roundtrip share this actual provider write/parse/readback path.
+        byte[] raw=AndroidPsuFormat.encode(rootName,p.files,p.m.game);
+        try{
+            Uri out=output(savegameDir,name,raw);
+            byte[] observed=bounded(resolver.openInputStream(out),AndroidPsuFormat.MAX_CONTAINER);
+            AndroidPsuFormat.Psu readback=AndroidPsuFormat.parse(observed,p.m.game);
+            require(Arrays.equals(raw,observed) && readback.root.equals(rootName) &&
+                    AndroidPsuFormat.samePayload(p.files,readback.files),
+                    "HASH_MISMATCH: PSU exported payload or bytes");
+            return new PsuExport(name,out,observed);
+        }catch(Exception e){
+            throw new IOException("EXPORT_INCOMPLETE: new target "+name+
+                    " may be incomplete; original source and slot unchanged. "+e.getMessage(),e);
+        }
+    }
     public String exportPsu(String slot,Uri savegameDir,String rootName)throws Exception{
         synchronized(LOCK){
-            validateSaf(savegameDir,true); File s=slot(slot); Payload p=load(s,currentPointer(s));
-            // Explicit root name is mandatory; do not reconstruct original
-            // archive metadata or infer game-specific suffixes.
-            byte[] raw=AndroidPsuFormat.encode(rootName,p.files,p.m.game);
             String name="PS2Kit-"+slotName(slot)+"-"+uuid()+".psu";
-            try{
-                Uri out=output(savegameDir,name,raw);
-                AndroidPsuFormat.Psu readback=AndroidPsuFormat.parse(
-                        bounded(resolver.openInputStream(out),AndroidPsuFormat.MAX_CONTAINER),p.m.game);
-                require(readback.root.equals(rootName) && AndroidPsuFormat.samePayload(p.files,readback.files),
-                        "HASH_MISMATCH: PSU exported payload");
-            }catch(Exception e){
-                throw new IOException("EXPORT_INCOMPLETE: new target "+name+
-                        " may be incomplete; original source and slot unchanged. "+e.getMessage(),e);
-            }
-            return "Exported "+name+"; restricted PSU payload readback verified, archive metadata normalized; in-game verification NOT RUN.";
+            PsuExport artifact=exportPsuArtifact(slot,savegameDir,rootName,name);
+            return "Exported "+artifact.name+"; restricted PSU payload readback verified, archive metadata normalized; in-game verification NOT RUN.";
         }
     }
     private static Payload canonicalPayload(String game,Map<String,byte[]> content)throws Exception{
@@ -441,6 +455,185 @@ public final class AndroidSaveStore {
             return publish(slot(slot),fixture(65));
         }
     }
+    // External QA owns only a fresh, bounded app-private run and a single
+    // UUID-named synthetic file in the exact granted savegame directory.
+    // No ordinary slot, user file, game directory, or prior test is opened.
+    private static final int MAX_EXTERNAL_QA_RUNS=32;
+    private static final int MAX_EXTERNAL_QA_CHILDREN=10000;
+    private void validateExternalQaGrant(Uri savegameDir)throws Exception{
+        validateSaf(savegameDir,true);
+        Uri tree=DocumentsContract.buildTreeDocumentUri(savegameDir.getAuthority(),ROOT_ID);
+        boolean readWrite=false;
+        for(UriPermission grant:resolver.getPersistedUriPermissions()){
+            if(tree.equals(grant.getUri()) && grant.isReadPermission() && grant.isWritePermission()){
+                readWrite=true;break;
+            }
+        }
+        require(readWrite,"ACCESS_SCOPE: persisted read/write grant to gt4-native required");
+        try(Cursor c=resolver.query(savegameDir,new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE},null,null,null)){
+            require(c!=null && c.moveToFirst(),"ACCESS_ERROR: savegame directory unavailable");
+            require(SAVE_ID.equals(c.getString(0)) && "savegame".equals(c.getString(1)) &&
+                    DIRECTORY.equals(c.getString(2)) && !c.moveToNext(),
+                    "ACCESS_SCOPE: expected exact savegame directory identity");
+        }
+    }
+    private void requireNewQaName(Uri savegameDir,String name)throws Exception{
+        // Read only names/IDs of direct children to rule out a pre-existing
+        // destination; never open their content. UUID plus createDocument's
+        // create-new semantics and the exact returned ID guard the target.
+        validateSaf(savegameDir,true);
+        Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(savegameDir,SAVE_ID);
+        try(Cursor c=resolver.query(children,new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME},null,null,null)){
+            require(c!=null,"ACCESS_ERROR: cannot preflight synthetic export name");
+            int count=0;
+            while(c.moveToNext()){
+                require(count++<MAX_EXTERNAL_QA_CHILDREN,"OVERSIZE: savegame child listing limit");
+                String id=c.getString(0), existing=c.getString(1);
+                require(id!=null && existing!=null && id.equals(SAVE_ID+"/"+existing),
+                        "ACCESS_SCOPE: malformed child document identity");
+                require(!name.equalsIgnoreCase(existing) && !(SAVE_ID+"/"+name).equalsIgnoreCase(id),
+                        "TEST_SCOPE: generated synthetic export name already exists");
+            }
+        }
+    }
+    private static void samePointer(Pointer expected,Pointer observed,String label)throws IOException{
+        require(expected!=null && observed!=null && expected.generation.equals(observed.generation) &&
+                expected.digest.equals(observed.digest) && expected.game.equals(observed.game),
+                "TEST_FAIL: "+label+" pointer differs");
+    }
+    private static void requirePayload(Payload payload,Map<String,byte[]> expected,String label)throws IOException{
+        require(payload!=null && "TEST-00001".equals(payload.m.game) &&
+                AndroidPsuFormat.samePayload(payload.files,expected),
+                "TEST_FAIL: "+label+" payload differs");
+    }
+    private static byte[] pointerBytes(File slot)throws Exception{
+        return bounded(new AtomicFile(pointerFile(slot)).openRead(),4096);
+    }
+    public String externalSyntheticRoundtrip(Uri savegameDir)throws IOException{
+        synchronized(LOCK){
+            final String runId=uuid();
+            final String archiveName="PS2Kit-SELFTEST-"+runId+".psu";
+            final String sourceSlot="src-"+runId.substring(0,16);
+            final String targetSlot="dst-"+runId.substring(0,16);
+            final String testId="TEST-00001";
+            StringBuilder receipt=new StringBuilder("EXTERNAL SYNTHETIC PSU QA\nRun "+runId+
+                    "\nSource "+sourceSlot+", target "+targetSlot+"\n");
+            String step="scope/grant";
+            File run=null;
+            boolean exportAttempted=false;
+            try{
+                validateExternalQaGrant(savegameDir);
+                requireNewQaName(savegameDir,archiveName);
+                receipt.append("PASS: exact persisted SAF grant and unused synthetic destination\n");
+
+                step="isolated source generation";
+                File base=folder(new File(context.getFilesDir(),"save-saf-selftest-v1"));
+                String[] priorRuns=base.list();
+                require(priorRuns!=null && priorRuns.length<MAX_EXTERNAL_QA_RUNS,
+                        "TEST_LIMIT: isolated QA run retention limit reached (no automatic deletion)");
+                run=new File(base,runId);
+                require(run.mkdir(),"TEST_SCOPE: new isolated run directory already exists or unavailable");
+                require(run.getCanonicalFile().equals(new File(base.getCanonicalFile(),runId)),
+                        "TEST_SCOPE: unexpected run directory link");
+                AndroidSaveStore test=new AndroidSaveStore(context,run);
+                File source=test.slot(sourceSlot), target=test.slot(targetSlot);
+                require(currentPointer(source)==null && currentPointer(target)==null,
+                        "TEST_SCOPE: synthetic slots must be empty");
+                Map<String,byte[]> expected=ExternalSaveFixtureEvidence.expected(65);
+                Map<String,byte[]> changed=ExternalSaveFixtureEvidence.expected(66);
+                Payload authored=fixture(65);
+                requirePayload(authored,expected,"authored source");
+                publish(source,authored);
+                Pointer sourceBefore=currentPointer(source);
+                byte[] originalPointer=pointerBytes(source);
+                byte[] originalManifest=load(source,sourceBefore).m.raw.clone();
+                requirePayload(load(source,sourceBefore),expected,"source generation");
+                receipt.append("PASS: fresh isolated source generation ").append(sourceBefore.generation).append('\n');
+
+                step="SAF export and independent readback";
+                requireNewQaName(savegameDir,archiveName);
+                exportAttempted=true;
+                PsuExport exported=test.exportPsuArtifact(sourceSlot,savegameDir,testId,archiveName);
+                byte[] externalBefore=bounded(resolver.openInputStream(exported.uri),AndroidPsuFormat.MAX_CONTAINER);
+                require(Arrays.equals(exported.archive,externalBefore),"TEST_FAIL: external export bytes changed");
+                ExternalSaveFixtureEvidence.verify(externalBefore,65);
+                String archiveDigest=sha(externalBefore);
+                receipt.append("PASS: new SAF PSU ").append(archiveName).append(" (")
+                    .append(externalBefore.length).append(" bytes), SHA256=").append(archiveDigest)
+                    .append("; independent root/record/offset/payload oracle matched\n");
+
+                step="distinct SAF import";
+                require(currentPointer(target)==null,"TEST_SCOPE: synthetic target must remain empty before import");
+                test.importPsu(exported.uri,targetSlot,testId);
+                Pointer imported=currentPointer(target);
+                require(imported!=null && !imported.generation.equals(sourceBefore.generation),
+                        "TEST_FAIL: distinct imported generation");
+                requirePayload(load(target,imported),expected,"imported slot");
+                receipt.append("PASS: SAF reimport to distinct slot; generation ").append(imported.generation).append('\n');
+
+                step="backup";
+                String backupId=test.backup(targetSlot);
+                Pointer backedUp=pointer(readLocal(new File(new File(target,"backups"),backupId+".json"),4096));
+                samePointer(imported,backedUp,"explicit backup");
+                receipt.append("PASS: verified backup ").append(backupId).append('\n');
+
+                step="changed synthetic generation";
+                Payload modified=fixture(66);
+                requirePayload(modified,changed,"changed fixture");
+                require(!AndroidPsuFormat.samePayload(expected,changed),"TEST_FAIL: unchanged variant");
+                publish(target,modified);
+                Pointer modifiedPointer=currentPointer(target);
+                require(modifiedPointer!=null && !modifiedPointer.generation.equals(imported.generation),
+                        "TEST_FAIL: changed generation identity");
+                requirePayload(load(target,modifiedPointer),changed,"changed generation");
+                receipt.append("PASS: changed valid synthetic generation ").append(modifiedPointer.generation).append('\n');
+
+                step="restore";
+                test.restore(targetSlot,backupId);
+                samePointer(imported,currentPointer(target),"restored target");
+                requirePayload(load(target,currentPointer(target)),expected,"restored target");
+                receipt.append("PASS: restored original imported generation and exact payload\n");
+
+                step="source/archive non-mutation";
+                samePointer(sourceBefore,currentPointer(source),"original source");
+                require(Arrays.equals(originalPointer,pointerBytes(source)),"TEST_FAIL: source pointer bytes changed");
+                Payload sourceAfter=load(source,currentPointer(source));
+                require(Arrays.equals(originalManifest,sourceAfter.m.raw),"TEST_FAIL: source manifest changed");
+                requirePayload(sourceAfter,expected,"original source");
+                byte[] externalAfter=bounded(resolver.openInputStream(exported.uri),AndroidPsuFormat.MAX_CONTAINER);
+                require(Arrays.equals(externalBefore,externalAfter) && archiveDigest.equals(sha(externalAfter)),
+                        "TEST_FAIL: original exported archive changed");
+                ExternalSaveFixtureEvidence.verify(externalAfter,65);
+                receipt.append("PASS: source pointer/manifest/payload and external archive bytes unchanged\n");
+
+                step="private receipt";
+                // Overall PASS is returned only after the receipt is written
+                // and read back; a failed receipt must not display PASS.
+                String completed=receipt.toString()+"PASS: complete external synthetic PSU roundtrip.\n"+
+                        "Synthetic export retained in savegame; app-private QA run retained.\n"+
+                        "Genuine saves, retail game compatibility, and in-game verification NOT RUN.";
+                byte[] proof=bytes(completed);
+                File proofFile=new File(run,"result.txt");
+                writeNew(proofFile,proof);
+                require(Arrays.equals(proof,readLocal(proofFile,8192)),"TEST_FAIL: receipt readback");
+                return completed;
+            }catch(Exception e){
+                // Report only completed checks. Do not claim non-mutation or
+                // cleanup if their verification was not reached. Leave the
+                // unique artifact/run for inspection; never remove user data.
+                throw new IOException(receipt.append("FAIL: ").append(step).append(" — ")
+                        .append(e.getClass().getSimpleName()).append(": ").append(e.getMessage())
+                        .append("\nRemaining checks NOT RUN or not verified. ")
+                        .append(exportAttempted?"Synthetic output may remain: "+archiveName+". ":"No synthetic external write attempted. ")
+                        .append(run!=null?"Isolated run retained if created. ":"")
+                        .append("Genuine save/game compatibility NOT RUN.").toString(),e);
+            }
+        }
+    }
+
     public String selfTest()throws Exception{
         synchronized(LOCK){
             AndroidSaveStore test=new AndroidSaveStore(context,new File(folder(new File(context.getFilesDir(),"save-selftest-v1")),uuid()));

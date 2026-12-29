@@ -15,6 +15,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Build;
@@ -32,10 +33,12 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.ProgressBar;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.AdapterView;
 import java.io.InputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -45,9 +48,11 @@ import java.security.NoSuchAlgorithmException;
 import android.util.AtomicFile;
 import android.util.Log;
 import org.json.JSONObject;
+import org.json.JSONArray;
 import org.json.JSONTokener;
 import org.json.JSONException;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -59,7 +64,20 @@ public final class MainActivity extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService profileWorker=Executors.newSingleThreadExecutor();
     private final Handler ui=new Handler(Looper.getMainLooper());
-    private TextView report, metadata, storageStatus, saveStatus;
+    private static final int CPU_PAGE=0,STORAGE_PAGE=1,SAVES_PAGE=2,RENDER_PAGE=3;
+    private final LinearLayout[] pages=new LinearLayout[4];
+    private final Button[] tabs=new Button[4];
+    private ScrollView pageScroll;
+    private TextView banner, report, reportExportStatus, metadata, storageStatus, saveStatus;
+    private ProgressBar busyIndicator;
+    private int currentPage=CPU_PAGE, logicalResolution=0;
+    private boolean resumed,windowFocused,gpuMode,gpuResumed,canvasRunning;
+    private boolean pickerPending,nativeBusy,libraryLoading=true;
+    private String storageWork="";
+    private LinearLayout canvasPanel,gpuPanel;
+    private Button canvasModeButton,gpuModeButton;
+    private TextView gpuStatus;
+    private GpuDiagnosticView gpuDiagnostic;
     private Spinner gamePicker, savePicker, psuPicker;
     private EditText slotInput, expectedInput, backupInput, psuRootInput;
     private Button profileStart, profileCancel;
@@ -68,7 +86,7 @@ public final class MainActivity extends Activity {
     private AndroidSaveStore saveStore;
     private boolean storageBusy;
     private final List<Button> storageButtons=new ArrayList<>();
-    private Button run;
+    private Button run,exportReport;
     private DiagnosticView diagnostic;
     private volatile boolean ended=false;
     private boolean libraryLoaded;
@@ -79,74 +97,124 @@ public final class MainActivity extends Activity {
     private TextView label(String text,int size){TextView v=new TextView(this);v.setTextColor(FG);v.setTextSize(size);v.setText(text);v.setPadding(0,dp(5),0,dp(5));return v;}
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
+        // Keep the Activity's background stable before layout and while
+        // returning from the external chooser's system animation.
+        getWindow().setBackgroundDrawable(new ColorDrawable(BG));
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
-        try{System.loadLibrary("ps2kit");libraryLoaded=true;}catch(LinkageError|SecurityException e){libraryError=e.toString();}
-        ScrollView scroll=new ScrollView(this);
-        LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(dp(18),dp(16),dp(18),dp(24));layout.setBackgroundColor(BG);
-        scroll.addView(layout);setContentView(scroll);
-        if(Build.VERSION.SDK_INT>=35){scroll.setOnApplyWindowInsetsListener((v, insets)->{android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);return insets;});scroll.requestApplyInsets();}
-        layout.addView(label("PS2 / ARM64",28));
-        TextView title=label("COMPATIBILITY LAB  •  SYNTHETIC FIXTURES",13);title.setTextColor(ACCENT);layout.addView(title);
-        layout.addView(label("Native CPU fixture test + separate Java Canvas diagnostics. Not Gran Turismo 4, not a playable PS2 runtime or Graphics Synthesizer implementation.",15));
-        layout.addView(label("AOT CPU test",20));
-        run=new Button(this);run.setText("Run native fixtures");layout.addView(run);
-        report=label(libraryLoaded?"READY · native library loaded; fixtures have not run.":"FAIL · native library missing: "+libraryError,14);
-        report.setTextIsSelectable(true);layout.addView(report);
-        run.setOnClickListener(v->runNative());
-        layout.addView(label("Diagnostic renderer",20));
-        layout.addView(label("Java Canvas logical buffer only. Touch anywhere, move an attached gamepad, or press D-pad/buttons. This is not PS2 graphics.",14));
-        Spinner quality=new Spinner(this);
-        ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"854 × 480","960 × 540","1280 × 720","1920 × 1080"});
-        quality.setAdapter(adapter);layout.addView(quality);
-        diagnostic=new DiagnosticView();
-        layout.addView(diagnostic,new LinearLayout.LayoutParams(-1,dp(285)));
-        layout.addView(label("Profile: keep this Canvas mostly visible and the app in foreground for 15 minutes. Reports callback/draw arrival intervals and CPU-side draw elapsed time, not GPU/presentation or PS2-game FPS.",14));
-        LinearLayout profileButtons=new LinearLayout(this);profileButtons.setOrientation(LinearLayout.HORIZONTAL);
-        profileStart=new Button(this);profileStart.setText("Start 15 min");
-        profileCancel=new Button(this);profileCancel.setText("Cancel profile");profileCancel.setEnabled(false);
-        profileButtons.addView(profileStart,new LinearLayout.LayoutParams(0,-2,1));
-        profileButtons.addView(profileCancel,new LinearLayout.LayoutParams(0,-2,1));
-        layout.addView(profileButtons);
-        profileStatus=label("Profile not run; no device performance claim.",14);profileStatus.setTextIsSelectable(true);
-        layout.addView(profileStatus);
-        profileStart.setOnClickListener(v->diagnostic.beginProfile());
-        profileCancel.setOnClickListener(v->diagnostic.finishProfile("cancelled","Cancelled by user"));
-        quality.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            @Override public void onItemSelected(AdapterView<?> parent,View view,int pos,long id){diagnostic.resize(pos);}
-            @Override public void onNothingSelected(AdapterView<?> parent){}
+        if(state!=null){
+            currentPage=Math.max(CPU_PAGE,Math.min(RENDER_PAGE,state.getInt("page",CPU_PAGE)));
+            logicalResolution=Math.max(0,Math.min(HEIGHT.length-1,state.getInt("resolution",0)));
+            gpuMode=state.getBoolean("gpu-mode",false);
+            pickerPending=state.getBoolean("picker-pending",false);
+        }
+        LinearLayout shell=new LinearLayout(this);shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackgroundColor(BG);shell.setPadding(dp(12),dp(8),dp(12),dp(8));
+        setContentView(shell);
+        if(Build.VERSION.SDK_INT>=35){
+            shell.setOnApplyWindowInsetsListener((v,insets)->{
+                android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+                v.setPadding(dp(12)+bars.left,dp(8)+bars.top,dp(12)+bars.right,dp(8)+bars.bottom);
+                return insets;
+            });shell.requestApplyInsets();
+        }
+        TextView title=label("PS2 / ARM64 COMPATIBILITY LAB",20);title.setTextColor(ACCENT);shell.addView(title);
+        banner=label("Starting synthetic fixture toolkit…",13);
+        banner.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);shell.addView(banner);
+        busyIndicator=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        busyIndicator.setIndeterminate(true);busyIndicator.setVisibility(View.INVISIBLE);
+        shell.addView(busyIndicator,new LinearLayout.LayoutParams(-1,dp(4)));
+
+        LinearLayout navigation=new LinearLayout(this);navigation.setOrientation(LinearLayout.HORIZONTAL);
+        String[] names={"CPU","Storage","Saves","Render"};
+        for(int i=0;i<tabs.length;i++){
+            final int page=i;
+            Button b=new Button(this);b.setAllCaps(false);b.setText(names[i]);b.setSingleLine(true);
+            b.setTextSize(12);b.setMinWidth(0);b.setMinimumWidth(0);b.setPadding(dp(4),0,dp(4),0);
+            b.setContentDescription("Open "+names[i]+" section");
+            b.setOnClickListener(v->selectPage(page));
+            tabs[i]=b;navigation.addView(b,new LinearLayout.LayoutParams(0,dp(48),1));
+        }
+        shell.addView(navigation);
+        pageScroll=new ScrollView(this);pageScroll.setFillViewport(true);
+        shell.addView(pageScroll,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout container=new LinearLayout(this);container.setOrientation(LinearLayout.VERTICAL);
+        container.setBackgroundColor(BG);pageScroll.addView(container);
+        for(int i=0;i<pages.length;i++){
+            LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);
+            page.setPadding(dp(6),dp(8),dp(6),dp(24));
+            pages[i]=page;container.addView(page,new LinearLayout.LayoutParams(-1,-2));page.setVisibility(View.GONE);
+        }
+        buildCpuPage(pages[CPU_PAGE]);buildStoragePage(pages[STORAGE_PAGE]);
+        buildSavesPage(pages[SAVES_PAGE]);buildRenderPage(pages[RENDER_PAGE]);
+        selectPage(currentPage);
+
+        // Native library preparation/report reading cannot block first layout.
+        // Native and storage operations use the same serial background worker.
+        worker.execute(()->{
+            boolean loaded=false;String error=null;
+            try{System.loadLibrary("ps2kit");loaded=true;}
+            catch(LinkageError|SecurityException e){error=e.toString();}
+            String previous=null;
+            try{
+                AtomicFile f=new AtomicFile(new File(getFilesDir(),"fixture-results.json"));
+                if(f.getBaseFile().exists())previous="PREVIOUS SAVED REPORT (not a new run)\n"+describeReport(readReport(f));
+            }catch(Exception invalid){previous="Previous report not verified: "+boundedMessage(invalid);}
+            final boolean ready=loaded;final String why=error;final String last=previous;
+            ui.post(()->{if(!ended){
+                libraryLoaded=ready;libraryError=why;libraryLoading=false;
+                report.setText(last!=null?last:(ready?"READY - native library loaded; fixtures not run.":"FAIL - native library unavailable: "+why));
+                updateControls();
+            }});
         });
-        layout.addView(label("Shared storage",20));
-        layout.addView(label("Internal storage / gt4-native / game and savegame. Create or select the gt4-native folder using the Android folder picker. Only that folder is authorized; no root or Android/data access.",14));
+        if(pickerPending)storageStatus.setText("Returning from Android folder picker…");
+        else restoreStoredFolder();
+        updateControls();
+    }
+    private void buildCpuPage(LinearLayout layout){
+        layout.addView(label("AOT CPU test",21));
+        layout.addView(label("Authored synthetic fixtures only. Not GT4, not a playable PS2 runtime. App results need independent expected-state verification.",14));
+        run=new Button(this);run.setText("Run native fixtures");layout.addView(run);run.setOnClickListener(v->runNative());run.setEnabled(false);
+        report=label("Preparing native library in background.",14);
+        report.setTextIsSelectable(true);report.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);layout.addView(report);
+        exportReport=new Button(this);exportReport.setText("Export last raw report (JSON)");layout.addView(exportReport);
+        exportReport.setOnClickListener(v->exportLastReport());
+        reportExportStatus=label("Raw fixture JSON stays app-private unless you explicitly export it to the selected savegame directory.",13);
+        layout.addView(reportExportStatus);
+    }
+    private void buildStoragePage(LinearLayout layout){
+        layout.addView(label("Shared storage",21));
+        layout.addView(label("Internal storage / gt4-native / game and savegame. Choose that exact folder using Android's folder picker. No root or Android/data access.",14));
         addStorageButton(layout,"Choose gt4-native folder",()->chooseTree());
         addStorageButton(layout,"Refresh folder listings",()->loadFolder(null,0,false));
-        storageStatus=label("No shared folder selected.",14);layout.addView(storageStatus);
+        storageStatus=label("No shared folder selected.",14);storageStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);layout.addView(storageStatus);
         layout.addView(label("Game input (read-only)",20));
         gamePicker=new Spinner(this);layout.addView(gamePicker);
         addStorageButton(layout,"Inspect selected game file",()->inspectGame());
         metadata=label("No file selected. No ISO execution or retail game compatibility claim.",14);layout.addView(metadata);
-        layout.addView(label("Save slots",20));
-        layout.addView(label("Select a save directory inside savegame. Imported data uses app-private slots. Game ID is your expected identity, not a proof of completion or a game-specific checksum.",14));
-        savePicker=new Spinner(this);layout.addView(savePicker);
-        layout.addView(label("PSU files directly inside savegame",13));
-        psuPicker=new Spinner(this);layout.addView(psuPicker);
+    }
+    private void buildSavesPage(LinearLayout layout){
+        layout.addView(label("Save verification",21));
+        layout.addView(label("Run authored data checks before importing personal saves. These synthetic checks do not prove a real GT4 save or in-game completion.",14));
+        saveStatus=label("No operation performed.",14);saveStatus.setTextIsSelectable(true);
+        saveStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);layout.addView(saveStatus);
+        addStorageButton(layout,"Run isolated synthetic save self-test",()->performSave(()->saveStore().selfTest(),false));
+        addStorageButton(layout,"Run synthetic external SAF roundtrip",()->{
+            if(sharedTree==null){saveStatus.setText("Authorize gt4-native in Storage first.");return;}
+            final Uri destination=sharedTree.savegame();
+            performSave(()->saveStore().externalSyntheticRoundtrip(destination),false,true);
+        });
+        layout.addView(label("Manual save slots",20));
+        layout.addView(label("Select one source only; imported data uses app-private slots. Expected game ID is not a game-specific checksum or proof of completion.",14));
+        layout.addView(label("Save directories inside savegame",13));savePicker=new Spinner(this);layout.addView(savePicker);
+        layout.addView(label("PSU files directly inside savegame",13));psuPicker=new Spinner(this);layout.addView(psuPicker);
         slotInput=input(layout,"Slot ID","slot1");
         expectedInput=input(layout,"Expected saved-game ID","SCUS-97328");
-        backupInput=input(layout,"Backup UUID","");
-        psuRootInput=input(layout,"PSU export root name (explicit, not inferred)","");
-        layout.addView(label("Restricted PSU payload import/export; export normalizes container metadata. A successful parse/roundtrip does not prove in-game progress, checksum, or compatibility.",14));
-        saveStatus=label("No operation performed.",14);saveStatus.setTextIsSelectable(true);layout.addView(saveStatus);
         addStorageButton(layout,"Import selected save folder",()->{
             SharedTree.Entry source=selected(savePicker);
             if(source==null){saveStatus.setText("Select a save directory first.");return;}
             final String slot=slotInput.getText().toString(),expected=expectedInput.getText().toString();
             performSave(()->saveStore().importSave(source.uri,slot,expected),false);
-        });
-        addStorageButton(layout,"Export slot to savegame folder",()->{
-            if(sharedTree==null){saveStatus.setText("Authorize gt4-native first.");return;}
-            final Uri destination=sharedTree.savegame();final String slot=slotInput.getText().toString();
-            performSave(()->saveStore().exportSave(slot,destination),false);
         });
         addStorageButton(layout,"Import selected PSU file",()->{
             SharedTree.Entry source=selected(psuPicker);
@@ -154,15 +222,11 @@ public final class MainActivity extends Activity {
             final String slot=slotInput.getText().toString(),expected=expectedInput.getText().toString();
             performSave(()->saveStore().importPsu(source.uri,slot,expected),false);
         });
-        addStorageButton(layout,"Export slot as PSU",()->{
-            if(sharedTree==null){saveStatus.setText("Authorize gt4-native first.");return;}
-            final String slot=slotInput.getText().toString(),rootName=psuRootInput.getText().toString();
-            final Uri destination=sharedTree.savegame();
-            performSave(()->saveStore().exportPsu(slot,destination,rootName),false);
-        });
         addStorageButton(layout,"Inspect slot",()->{
             final String slot=slotInput.getText().toString();performSave(()->saveStore().current(slot),false);
         });
+        layout.addView(label("Backup and restore",18));
+        backupInput=input(layout,"Backup UUID","");
         addStorageButton(layout,"Create backup",()->{
             final String slot=slotInput.getText().toString();performSave(()->saveStore().backup(slot),true);
         });
@@ -171,21 +235,128 @@ public final class MainActivity extends Activity {
             new android.app.AlertDialog.Builder(this).setTitle("Restore backup").setMessage("Replace the current slot pointer with the verified backup "+backup+"? Source files are not changed.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Restore",(d,w)->performSave(()->saveStore().restore(slot,backup),false)).show();
         });
+        layout.addView(label("Export",18));
+        addStorageButton(layout,"Export slot to savegame folder",()->{
+            if(sharedTree==null){saveStatus.setText("Authorize gt4-native first.");return;}
+            final Uri destination=sharedTree.savegame();final String slot=slotInput.getText().toString();
+            performSave(()->saveStore().exportSave(slot,destination),false,true);
+        });
+        psuRootInput=input(layout,"PSU export root name (explicit, not inferred)","");
+        layout.addView(label("Restricted PSU export normalizes container metadata. Payload verification is not a guarantee of retail game compatibility.",14));
+        addStorageButton(layout,"Export slot as PSU",()->{
+            if(sharedTree==null){saveStatus.setText("Authorize gt4-native first.");return;}
+            final String slot=slotInput.getText().toString(),rootName=psuRootInput.getText().toString();
+            final Uri destination=sharedTree.savegame();
+            performSave(()->saveStore().exportPsu(slot,destination,rootName),false,true);
+        });
         addStorageButton(layout,"Create synthetic TEST-00001 fixture slot",()->performSave(()->saveStore().createFixture("fixture"),false));
-        addStorageButton(layout,"Run isolated synthetic save self-test",()->performSave(()->saveStore().selfTest(),false));
-        String saved= getPreferences(MODE_PRIVATE).getString("shared-tree",null);
-        if(saved!=null){
-            Uri previous=Uri.parse(saved);
-            if(SharedTree.isExpected(previous))loadFolder(previous,0,false);
-            else{
-                getPreferences(MODE_PRIVATE).edit().remove("shared-tree").apply();
-                storageStatus.setText("Stored folder differs from gt4-native. Select gt4-native; previous folder not accessed.");
+    }
+    private void buildRenderPage(LinearLayout layout){
+        layout.addView(label("Independent renderer diagnostics",21));
+        layout.addView(label("These renderers draw original synthetic diagnostics only; neither is PS2 Graphics Synthesizer or a retail game.",14));
+        LinearLayout modes=new LinearLayout(this);modes.setOrientation(LinearLayout.HORIZONTAL);
+        canvasModeButton=new Button(this);canvasModeButton.setText("Java Canvas");
+        gpuModeButton=new Button(this);gpuModeButton.setText("GLES diagnostic");
+        modes.addView(canvasModeButton,new LinearLayout.LayoutParams(0,-2,1));
+        modes.addView(gpuModeButton,new LinearLayout.LayoutParams(0,-2,1));layout.addView(modes);
+        canvasModeButton.setOnClickListener(v->chooseRenderer(false));
+        gpuModeButton.setOnClickListener(v->chooseRenderer(true));
+        Spinner quality=new Spinner(this);
+        ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"854 x 480","960 x 540","1280 x 720","1920 x 1080"});
+        quality.setAdapter(adapter);quality.setSelection(logicalResolution);layout.addView(quality);
+        quality.setContentDescription("Diagnostic logical resolution");
+        quality.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(AdapterView<?> parent,View view,int pos,long id){
+                if(pos<0||pos>=HEIGHT.length)return;
+                logicalResolution=pos;
+                if(diagnostic!=null&&!gpuMode&&currentPage==RENDER_PAGE&&canvasRunning)diagnostic.resize(pos);
+                if(gpuDiagnostic!=null&&gpuMode)gpuDiagnostic.setLogicalHeight(HEIGHT[pos]);
             }
+            @Override public void onNothingSelected(AdapterView<?> parent){}
+        });
+        canvasPanel=new LinearLayout(this);canvasPanel.setOrientation(LinearLayout.VERTICAL);layout.addView(canvasPanel);
+        canvasPanel.addView(label("Canvas logical buffer and touch/gamepad diagnostic.",14));
+        diagnostic=new DiagnosticView();
+        canvasPanel.addView(diagnostic,new LinearLayout.LayoutParams(-1,dp(285)));
+        canvasPanel.addView(label("Profile: keep the Canvas mostly visible and app in foreground for 15 minutes. Callback/draw arrival intervals and CPU elapsed work, not GPU timing or presentation FPS.",13));
+        LinearLayout profileButtons=new LinearLayout(this);profileButtons.setOrientation(LinearLayout.HORIZONTAL);
+        profileStart=new Button(this);profileStart.setText("Start 15 min");
+        profileCancel=new Button(this);profileCancel.setText("Cancel profile");profileCancel.setEnabled(false);
+        profileButtons.addView(profileStart,new LinearLayout.LayoutParams(0,-2,1));
+        profileButtons.addView(profileCancel,new LinearLayout.LayoutParams(0,-2,1));canvasPanel.addView(profileButtons);
+        profileStatus=label("Profile not run; no device performance claim.",14);profileStatus.setTextIsSelectable(true);canvasPanel.addView(profileStatus);
+        profileStart.setOnClickListener(v->diagnostic.beginProfile());
+        profileCancel.setOnClickListener(v->diagnostic.finishProfile("cancelled","Cancelled by user"));
+        gpuPanel=new LinearLayout(this);gpuPanel.setOrientation(LinearLayout.VERTICAL);layout.addView(gpuPanel);
+        gpuPanel.addView(label("GLES offscreen logical buffer and blit. Actual API/renderer information and CPU submission timing; no gameplay or presentation FPS claim.",14));
+        gpuStatus=label("GLES context not yet created.",13);gpuStatus.setTextIsSelectable(true);gpuPanel.addView(gpuStatus);
+        canvasPanel.setVisibility(gpuMode?View.GONE:View.VISIBLE);
+        gpuPanel.setVisibility(gpuMode?View.VISIBLE:View.GONE);
+        updateModeButtons();
+    }
+    private void selectPage(int index){
+        if(index<CPU_PAGE||index>RENDER_PAGE)return;
+        if(currentPage==RENDER_PAGE&&index!=RENDER_PAGE&&diagnostic!=null&&diagnostic.profile!=null)
+            diagnostic.finishProfile("interrupted","Renderer section left");
+        if(currentPage==RENDER_PAGE&&index!=RENDER_PAGE)stopRenderers();
+        currentPage=index;
+        for(int i=0;i<pages.length;i++){
+            boolean selected=i==index;
+            pages[i].setVisibility(selected?View.VISIBLE:View.GONE);
+            tabs[i].setSelected(selected);tabs[i].setAlpha(selected?1f:.68f);
+        }
+        final int opened=index;
+        pageScroll.post(()->{if(!ended&&currentPage==opened)pageScroll.scrollTo(0,0);});
+        syncRenderState();
+    }
+    private void chooseRenderer(boolean useGpu){
+        if(gpuMode==useGpu)return;
+        if(useGpu&&diagnostic!=null&&diagnostic.profile!=null)diagnostic.finishProfile("interrupted","Renderer changed");
+        // Pause the old renderer before making the new view visible.
+        stopRenderers();
+        gpuMode=useGpu;canvasPanel.setVisibility(useGpu?View.GONE:View.VISIBLE);
+        gpuPanel.setVisibility(useGpu?View.VISIBLE:View.GONE);
+        updateModeButtons();syncRenderState();
+    }
+    private void updateModeButtons(){
+        canvasModeButton.setSelected(!gpuMode);canvasModeButton.setAlpha(gpuMode?.68f:1f);
+        gpuModeButton.setSelected(gpuMode);gpuModeButton.setAlpha(gpuMode?1f:.68f);
+    }
+    private void syncRenderState(){
+        if(diagnostic==null)return;
+        boolean active=resumed&&windowFocused&&currentPage==RENDER_PAGE&&!operationBusy()&&!ended;
+        if(!active||gpuMode){
+            if(canvasRunning){diagnostic.stop();canvasRunning=false;}
+        }else if(!canvasRunning){
+            diagnostic.resize(logicalResolution);diagnostic.start();canvasRunning=true;
+        }
+        if(active&&gpuMode){
+            if(gpuDiagnostic==null){
+                try{
+                    gpuDiagnostic=new GpuDiagnosticView(this,status->{if(!ended&&gpuMode&&currentPage==RENDER_PAGE)gpuStatus.setText(status);});
+                    gpuDiagnostic.setLogicalHeight(HEIGHT[logicalResolution]);
+                    gpuPanel.addView(gpuDiagnostic,1,new LinearLayout.LayoutParams(-1,dp(285)));
+                }catch(RuntimeException|LinkageError e){
+                    gpuStatus.setText("FAIL - GLES diagnostic creation: "+boundedMessage(e));
+                    gpuDiagnostic=null;return;
+                }
+            }
+            if(!gpuResumed){
+                gpuDiagnostic.setLogicalHeight(HEIGHT[logicalResolution]);
+                gpuDiagnostic.setActive(true);gpuDiagnostic.onResume();gpuResumed=true;
+                gpuStatus.setText(gpuDiagnostic.getStatus());
+            }
+        }else if(gpuResumed&&gpuDiagnostic!=null){
+            gpuDiagnostic.setActive(false);gpuDiagnostic.onPause();gpuResumed=false;
         }
     }
+    private void stopRenderers(){
+        if(canvasRunning&&diagnostic!=null){diagnostic.stop();canvasRunning=false;}
+        if(gpuResumed&&gpuDiagnostic!=null){gpuDiagnostic.setActive(false);gpuDiagnostic.onPause();gpuResumed=false;}
+    }
     private Button addStorageButton(LinearLayout layout,String title,Runnable action){
-        Button b=new Button(this);b.setText(title);b.setOnClickListener(v->{
-            if(!storageBusy){
+        Button b=new Button(this);b.setText(title);b.setAllCaps(false);b.setOnClickListener(v->{
+            if(!operationBusy()){
                 if(diagnostic!=null&&diagnostic.profile!=null)diagnostic.finishProfile("interrupted","Storage operation requested");
                 action.run();
             }
@@ -193,23 +364,58 @@ public final class MainActivity extends Activity {
     }
     private EditText input(LinearLayout layout,String title,String initial){
         layout.addView(label(title,13));EditText field=new EditText(this);
-        field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);field.setSingleLine();field.setText(initial);layout.addView(field);return field;
+        field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setSingleLine();field.setText(initial);field.setContentDescription(title);layout.addView(field);return field;
     }
-    private void setStorageBusy(boolean busy){
-        storageBusy=busy;for(Button b:storageButtons)b.setEnabled(!busy);
+    private boolean operationBusy(){return storageBusy||nativeBusy||pickerPending;}
+    private void setStorageBusy(boolean busy,String work){
+        storageBusy=busy;storageWork=busy?work:"";updateControls();
+    }
+    private void updateControls(){
+        boolean blocked=operationBusy();
+        for(Button b:storageButtons)b.setEnabled(!blocked);
+        run.setEnabled(libraryLoaded&&!libraryLoading&&!blocked);
+        exportReport.setEnabled(sharedTree!=null&&!blocked);
+        busyIndicator.setVisibility(blocked||libraryLoading?View.VISIBLE:View.INVISIBLE);
+        if(pickerPending)banner.setText("Waiting for Android folder picker. Select only gt4-native.");
+        else if(storageBusy)banner.setText(storageWork);
+        else if(nativeBusy)banner.setText("Running native fixtures in background…");
+        else if(libraryLoading)banner.setText("Preparing native library…");
+        else if(!libraryLoaded)banner.setText("Native library unavailable; storage tools remain separate.");
+        else banner.setText(sharedTree==null?"Native library ready · Shared folder not selected":"Native library ready · gt4-native authorized");
+        syncRenderState();
     }
     private SharedTree.Entry selected(Spinner s){
         Object item=s.getSelectedItem();return item instanceof SharedTree.Entry?(SharedTree.Entry)item:null;
     }
     private void replaceItems(Spinner s,List<SharedTree.Entry> items){
+        SharedTree.Entry before=selected(s);int match=-1;
+        if(before!=null)for(int i=0;i<items.size();i++)if(before.uri.equals(items.get(i).uri)){match=i;break;}
         ArrayAdapter<SharedTree.Entry> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,items);s.setAdapter(a);
+        if(match>=0)s.setSelection(match,false);
+    }
+    private void restoreStoredFolder(){
+        String saved=getPreferences(MODE_PRIVATE).getString("shared-tree",null);
+        if(saved==null)return;
+        Uri previous=Uri.parse(saved);
+        if(SharedTree.isExpected(previous))loadFolder(previous,0,false);
+        else{
+            getPreferences(MODE_PRIVATE).edit().remove("shared-tree").apply();
+            storageStatus.setText("Stored folder differs from gt4-native. Select gt4-native; previous folder not accessed.");
+        }
     }
     private void chooseTree(){
+        if(operationBusy())return;
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|
             Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION|Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
         i.putExtra(DocumentsContract.EXTRA_INITIAL_URI,SharedTree.hint());
-        try{startActivityForResult(i,PICK_TREE);}catch(Exception e){storageStatus.setText("FAIL - folder picker unavailable: "+e);}
+        pickerPending=true;storageStatus.setText("Waiting for gt4-native folder selection…");
+        updateControls();syncRenderState();
+        try{startActivityForResult(i,PICK_TREE);}
+        catch(Exception e){
+            pickerPending=false;storageStatus.setText("FAIL - folder picker unavailable: "+boundedMessage(e));updateControls();syncRenderState();
+        }
     }
     private boolean persistedReadWrite(Uri uri){
         for(UriPermission p:getContentResolver().getPersistedUriPermissions())
@@ -217,10 +423,10 @@ public final class MainActivity extends Activity {
         return false;
     }
     private void loadFolder(Uri chosen,int returnedFlags,boolean newlySelected){
-        if(storageBusy)return;
+        if(operationBusy())return;
         final Uri tree=chosen==null?(sharedTree==null?null:sharedTree.tree()):chosen;
         if(tree==null){storageStatus.setText("Choose gt4-native first.");return;}
-        setStorageBusy(true);storageStatus.setText("Checking selected folder and its two child directories.");
+        setStorageBusy(true,"Checking selected gt4-native folder…");storageStatus.setText("Checking selected folder and its two child directories in background.");
         worker.execute(()->{
             SharedTree candidate=null;List<SharedTree.Entry> games=new ArrayList<>(),saves=new ArrayList<>(),psus=new ArrayList<>();
             String result;boolean acquired=false;
@@ -238,31 +444,35 @@ public final class MainActivity extends Activity {
                     if(DocumentsContract.Document.MIME_TYPE_DIR.equals(e.mime))saves.add(e);
                     else if(e.name.toLowerCase(Locale.ROOT).endsWith(".psu"))psus.add(e);
                 }
+                // Preference commit only after both child listings and
+                // persistent grant are proved. It runs on the worker.
+                if(!getPreferences(MODE_PRIVATE).edit().putString("shared-tree",t.tree().toString()).commit())
+                    throw new IOException("Could not save selected folder preference");
                 candidate=t;
                 result="FOLDER READY: gt4-native / game ("+games.size()+" files), savegame ("+saves.size()+" directories, "+psus.size()+" PSU files). Refresh after adding files.";
             }catch(Exception e){
                 if(acquired){try{getContentResolver().releasePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);}catch(Exception ignored){}}
-                result="FAIL - folder access: "+e;
+                result="FAIL - folder access: "+boundedMessage(e);
             }
             final SharedTree valid=candidate;final String message=result;
             ui.post(()->{if(!ended){
-                if(valid!=null){sharedTree=valid;getPreferences(MODE_PRIVATE).edit().putString("shared-tree",valid.tree().toString()).apply();replaceItems(gamePicker,games);replaceItems(savePicker,saves);replaceItems(psuPicker,psus);}
+                if(valid!=null){sharedTree=valid;replaceItems(gamePicker,games);replaceItems(savePicker,saves);replaceItems(psuPicker,psus);}
                 else{sharedTree=null;replaceItems(gamePicker,new ArrayList<>());replaceItems(savePicker,new ArrayList<>());replaceItems(psuPicker,new ArrayList<>());}
-                storageStatus.setText(message);setStorageBusy(false);
+                storageStatus.setText(message);setStorageBusy(false,"");syncRenderState();
             }});
         });
     }
     private void inspectGame(){
         SharedTree.Entry e=selected(gamePicker);
         if(sharedTree==null||e==null){metadata.setText("Choose gt4-native and a game file first.");return;}
-        setStorageBusy(true);metadata.setText("Checking selected game metadata and read-only access.");
+        setStorageBusy(true,"Inspecting selected game metadata…");metadata.setText("Checking selected game metadata and read-only access.");
         worker.execute(()->{
             String access;
             try(InputStream in=getContentResolver().openInputStream(e.uri)){
                 access=in==null?"FAIL - null input stream":"OPEN OK - "+(in.read()==-1?"empty stream":"one byte readable");
-            }catch(Exception problem){access="FAIL - "+problem;}
+            }catch(Exception problem){access="FAIL - "+boundedMessage(problem);}
             final String message="Metadata only: "+e.name+"\nSize (bytes): "+(e.size<0?"unknown":e.size)+"\nMIME: "+e.mime+"\n"+access+"\nNo data copied or changed; serial and compatibility not verified.";
-            ui.post(()->{if(!ended){metadata.setText(message);setStorageBusy(false);}});
+            ui.post(()->{if(!ended){metadata.setText(message);setStorageBusy(false,"");}});
         });
     }
     private interface SaveOperation {String run() throws Exception;}
@@ -270,14 +480,22 @@ public final class MainActivity extends Activity {
         if(saveStore==null)saveStore=new AndroidSaveStore(this);return saveStore;
     }
     private void performSave(SaveOperation operation,boolean fillBackup){
-        if(storageBusy)return;
-        setStorageBusy(true);saveStatus.setText("RUNNING - save operation");
+        performSave(operation,fillBackup,false);
+    }
+    private void performSave(SaveOperation operation,boolean fillBackup,boolean refreshAfter){
+        if(operationBusy())return;
+        setStorageBusy(true,"Save operation running in background…");saveStatus.setText("RUNNING - save operation");
+        final Uri refreshTree=sharedTree==null?null:sharedTree.tree();
         worker.execute(()->{
             String outcome;boolean success=false;
             try{outcome=operation.run();if(outcome==null||outcome.isEmpty())throw new IOException("Empty save result");success=true;}
-            catch(Exception e){outcome="FAIL - "+e;}
+            catch(Exception e){outcome="FAIL - "+boundedMessage(e);}
             final String result=outcome;final boolean ok=success;
-            ui.post(()->{if(!ended){saveStatus.setText(result);if(ok&&fillBackup)backupInput.setText(result);setStorageBusy(false);}});
+            ui.post(()->{if(!ended){
+                saveStatus.setText(result);if(ok&&fillBackup)backupInput.setText(result);
+                setStorageBusy(false,"");
+                if(ok&&refreshAfter&&refreshTree!=null)loadFolder(refreshTree,0,false);
+            }});
         });
     }
     private static final int MAX_REPORT_BYTES=1024*1024;
@@ -286,6 +504,62 @@ public final class MainActivity extends Activity {
         StringBuilder result=new StringBuilder(64);
         for(byte value:sum)result.append(String.format(Locale.US,"%02x",value&255));
         return result.toString();
+    }
+    private static String boundedMessage(Throwable error){
+        String value=String.valueOf(error);
+        return value.length()>4096?value.substring(0,4096)+"…":value;
+    }
+    private static byte[] readReport(AtomicFile file) throws IOException{
+        ByteArrayOutputStream result=new ByteArrayOutputStream();
+        try(InputStream in=file.openRead()){
+            byte[] part=new byte[4096];int n;
+            while((n=in.read(part))!=-1){
+                if(n>MAX_REPORT_BYTES-result.size())throw new IOException("Stored report exceeds size limit");
+                result.write(part,0,n);
+            }
+        }
+        return result.toByteArray();
+    }
+    private static String describeReport(byte[] raw) throws Exception{
+        if(raw.length==0||raw.length>MAX_REPORT_BYTES)throw new IOException("Invalid report size");
+        String decoded=new String(raw,StandardCharsets.UTF_8);
+        if(!java.util.Arrays.equals(decoded.getBytes(StandardCharsets.UTF_8),raw))throw new IOException("Invalid report UTF-8");
+        JSONTokener parser=new JSONTokener(decoded);
+        Object root=parser.nextValue();
+        if(!(root instanceof JSONObject)||parser.nextClean()!=0)throw new JSONException("Expected one JSON object");
+        Object fixtures=((JSONObject)root).opt("fixtures");
+        if(!(fixtures instanceof JSONArray))throw new JSONException("Missing fixtures array");
+        JSONArray array=(JSONArray)fixtures;
+        if(array.length()==0||array.length()>FixtureReportSummary.MAX_FIXTURES)throw new JSONException("Fixture count outside bound");
+        FixtureReportSummary counts=new FixtureReportSummary();
+        for(int i=0;i<array.length();i++){
+            Object row=array.get(i);
+            if(!(row instanceof JSONObject))throw new JSONException("Invalid fixture row");
+            JSONObject item=(JSONObject)row;
+            Object id=item.opt("id"),status=item.opt("status");
+            if(!(id instanceof String)||!(status instanceof String))throw new JSONException("Invalid fixture id/status");
+            counts.add((String)id,(String)status);
+        }
+        return "Saved report: "+raw.length+" bytes\nSHA-256: "+hexSha256(raw)+"\n"+counts.text()+
+                "\nRaw register/memory results retained privately; independent expected-state oracle required.";
+    }
+    private void exportLastReport(){
+        if(operationBusy()||sharedTree==null){reportExportStatus.setText("Authorize gt4-native in Storage first.");return;}
+        final SharedTree tree=sharedTree;
+        setStorageBusy(true,"Exporting last saved fixture report…");
+        reportExportStatus.setText("Reading the last app-private report and writing a new JSON file in savegame.");
+        worker.execute(()->{
+            String outcome;
+            try{
+                byte[] exact=readReport(new AtomicFile(new File(getFilesDir(),"fixture-results.json")));
+                // Validate the compact report schema; preserve raw bytes.
+                describeReport(exact);
+                String name=tree.exportFixtureReport(exact,MAX_REPORT_BYTES);
+                outcome="Exported new "+name+"; exact byte readback verified. SHA-256 "+hexSha256(exact);
+            }catch(Exception e){outcome="FAIL - report export: "+boundedMessage(e);}
+            final String message=outcome;
+            ui.post(()->{if(!ended){reportExportStatus.setText(message);setStorageBusy(false,"");}});
+        });
     }
     private static void discardOldReport(AtomicFile f) throws IOException{
         f.delete();
@@ -331,42 +605,79 @@ public final class MainActivity extends Activity {
         return "Report saved and verified: "+observed+" bytes, SHA-256 "+digest+"\n";
     }
     private void runNative(){
+        if(operationBusy()||libraryLoading)return;
         if(diagnostic!=null&&diagnostic.profile!=null)diagnostic.finishProfile("interrupted","Native fixture execution requested");
-        if(!libraryLoaded){report.setText("FAIL · native library missing: "+libraryError);return;}
-        run.setEnabled(false);report.setText("RUNNING · native fixture call in background…");
+        if(!libraryLoaded){report.setText("FAIL - native library missing: "+libraryError);return;}
+        nativeBusy=true;report.setText("RUNNING - native fixture call in background.");
+        reportExportStatus.setText("Waiting for current run; previous report is not current-run evidence.");
+        updateControls();final String runId=UUID.randomUUID().toString();
         worker.execute(()->{
-            String value;
+            String value;boolean saved=false;
             AtomicFile output=new AtomicFile(new File(getFilesDir(),"fixture-results.json"));
+            Log.i("PS2Kit","FIXTURE_RUN_BEGIN id="+runId);
             try{
                 discardOldReport(output);
                 String nativeJson=nativeRunFixtures();
                 if(nativeJson==null||nativeJson.trim().isEmpty()){
-                    value="FAIL · native returned empty report";
+                    value="FAIL - native returned empty report";
                 }else{
                     try{
-                        value=saveNativeReport(output,nativeJson)+"NATIVE RETURN (verbatim; independent oracle pending)\n"+nativeJson;
+                        // Exact raw byte readback; existing saved event format.
+                        saveNativeReport(output,nativeJson);saved=true;
+                        try{value="NATIVE RETURN (compact summary)\n"+describeReport(readReport(output));}
+                        catch(Exception malformed){value="Native report saved, but summary schema validation failed: "+boundedMessage(malformed);}
                     }catch(JSONException e){
-                        output.delete();value="FAIL · malformed native JSON: "+e;
+                        output.delete();value="FAIL - malformed native JSON: "+boundedMessage(e);
                     }catch(IOException|NoSuchAlgorithmException|RuntimeException e){
-                        output.delete();value="FAIL · report save/verification: "+e;
+                        output.delete();value="FAIL - report save/verification: "+boundedMessage(e);
                     }
                 }
-            }catch(IOException e){value="FAIL · report reset: "+e;}
-            catch(LinkageError|RuntimeException e){value="FAIL · native fixture invocation: "+e;}
-            final String result=value;
-            ui.post(()->{if(!ended){report.setText(result);run.setEnabled(true);}});
+            }catch(IOException e){value="FAIL - report reset: "+boundedMessage(e);}
+            catch(LinkageError|RuntimeException e){value="FAIL - native fixture invocation: "+boundedMessage(e);}
+            Log.i("PS2Kit","FIXTURE_RUN_END id="+runId+" status="+(saved?"report_saved":"failed"));
+            final String result=value;final boolean reportSaved=saved;
+            ui.post(()->{if(!ended){
+                report.setText(result);
+                reportExportStatus.setText(reportSaved?"Raw report saved privately. Export is optional; independent oracle pending.":"No verified current-run report available.");
+                nativeBusy=false;updateControls();
+            }});
         });
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if(request!=PICK_TREE||result!=RESULT_OK||data==null||data.getData()==null)return;
-        loadFolder(data.getData(),data.getFlags(),true);
+        if(request!=PICK_TREE)return;
+        pickerPending=false;
+        if(result!=RESULT_OK||data==null||data.getData()==null){
+            storageStatus.setText("Folder selection cancelled; previous folder (if any) unchanged.");
+            updateControls();if(sharedTree==null)restoreStoredFolder();syncRenderState();return;
+        }
+        // Keep same visible shell and selected page. Only update labels and
+        // adapters after asynchronous validation on the single worker.
+        updateControls();loadFolder(data.getData(),data.getFlags(),true);syncRenderState();
     }
-    @Override protected void onResume(){super.onResume();if(diagnostic!=null)diagnostic.start();}
-    @Override protected void onPause(){if(diagnostic!=null)diagnostic.stop();super.onPause();}
-    @Override protected void onDestroy(){ended=true;if(diagnostic!=null)diagnostic.dispose();worker.shutdownNow();profileWorker.shutdown();super.onDestroy();}
+    @Override protected void onSaveInstanceState(Bundle out){
+        out.putInt("page",currentPage);out.putInt("resolution",logicalResolution);
+        out.putBoolean("gpu-mode",gpuMode);out.putBoolean("picker-pending",pickerPending);
+        super.onSaveInstanceState(out);
+    }
+    @Override protected void onResume(){
+        super.onResume();resumed=true;windowFocused=hasWindowFocus();syncRenderState();
+    }
+    @Override public void onWindowFocusChanged(boolean focus){
+        super.onWindowFocusChanged(focus);windowFocused=focus;syncRenderState();
+    }
+    @Override protected void onPause(){
+        resumed=false;stopRenderers();super.onPause();
+    }
+    @Override protected void onDestroy(){
+        ended=true;resumed=false;stopRenderers();
+        if(diagnostic!=null)diagnostic.dispose();
+        // Allow already submitted atomic storage/report operations to finish;
+        // destroyed Activity UI discards the worker callbacks.
+        worker.shutdown();profileWorker.shutdown();super.onDestroy();
+    }
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event){
-        if(diagnostic!=null&&(event.getSource()&InputDevice.SOURCE_JOYSTICK)==InputDevice.SOURCE_JOYSTICK&&event.getAction()==MotionEvent.ACTION_MOVE){
+        if(canvasRunning&&diagnostic!=null&&(event.getSource()&InputDevice.SOURCE_JOYSTICK)==InputDevice.SOURCE_JOYSTICK&&event.getAction()==MotionEvent.ACTION_MOVE){
             diagnostic.axisX=axis(event,MotionEvent.AXIS_X);diagnostic.axisY=axis(event,MotionEvent.AXIS_Y);diagnostic.recordInput(event.getEventTime());return true;
         }
         return super.dispatchGenericMotionEvent(event);
@@ -377,7 +688,7 @@ public final class MainActivity extends Activity {
         float dead=range==null?0.12f:Math.max(0.12f,range.getFlat());return Math.abs(value)>dead?value:0;
     }
     @Override public boolean dispatchKeyEvent(KeyEvent e){
-        if(diagnostic!=null&&(KeyEvent.isGamepadButton(e.getKeyCode())||
+        if(canvasRunning&&diagnostic!=null&&(KeyEvent.isGamepadButton(e.getKeyCode())||
             (e.getKeyCode()>=KeyEvent.KEYCODE_DPAD_UP&&e.getKeyCode()<=KeyEvent.KEYCODE_DPAD_CENTER))){
             if(e.getAction()==KeyEvent.ACTION_DOWN)diagnostic.lastKey=KeyEvent.keyCodeToString(e.getKeyCode());
             else if(e.getAction()==KeyEvent.ACTION_UP)diagnostic.lastKey="released "+KeyEvent.keyCodeToString(e.getKeyCode());
@@ -395,11 +706,12 @@ public final class MainActivity extends Activity {
         int res=0,touches=0,count=0,index=0;
         long lastFrame=0, nextOverlayNs=0, nextProfileUpdateNs=0;boolean active,profileFinishing;
         DiagnosticMetrics profile;
+        String profileRunId;
         String overlayTiming="Frame callbacks: waiting",overlayInput="";
         final Runnable profileDeadline=()->checkProfileDeadline();
         float axisX,axisY;
         String lastKey="none",bufferError="";
-        DiagnosticView(){super(MainActivity.this);setClickable(true);setFocusable(true);resize(0);}
+        DiagnosticView(){super(MainActivity.this);setClickable(true);setFocusable(true);}
         void resize(int value){
             if(value<0||value>=HEIGHT.length)return;
             if(buffer!=null&&res==value)return;
@@ -424,7 +736,7 @@ public final class MainActivity extends Activity {
         }
         void beginProfile(){
             if(profile!=null||profileFinishing)return;
-            if(storageBusy||!run.isEnabled()){
+            if(operationBusy()){
                 profileStatus.setText("Profile not started: wait until the save/storage or native fixture operation finishes.");
                 return;
             }
@@ -435,6 +747,7 @@ public final class MainActivity extends Activity {
             long now=SystemClock.elapsedRealtimeNanos();
             try{profile=new DiagnosticMetrics(now,buffer.getWidth(),buffer.getHeight());}
             catch(OutOfMemoryError|IllegalArgumentException e){profileStatus.setText("FAIL - bounded profile allocation: "+e);return;}
+            profileRunId=UUID.randomUUID().toString();Log.i("PS2Kit","PROFILE_RUN_BEGIN id="+profileRunId);
             profileStart.setEnabled(false);profileCancel.setEnabled(true);
             nextProfileUpdateNs=now;
             profileStatus.setText("RUNNING 0 / 900 s | Previous saved profile remains until this run is saved. Keep the Canvas visible.");
@@ -453,20 +766,22 @@ public final class MainActivity extends Activity {
             if(snapshot==null)return;
             long now=SystemClock.elapsedRealtimeNanos();
             snapshot.finish(now,outcome,reason);
+            final String runId=profileRunId;profileRunId=null;
             profile=null;profileFinishing=true;ui.removeCallbacks(profileDeadline);
             profileCancel.setEnabled(false);profileStart.setEnabled(false);
             profileStatus.setText("Finalizing "+outcome+" profile; sorting bounded samples and verifying app-private report.");
             try{
                 profileWorker.execute(()->{
-                    String result;
+                    String result;boolean written=false;
                     try{
                         String json=snapshot.toJson();
                         String summary=snapshot.summaryText();
                         String saved=saveVerifiedJson(new AtomicFile(new File(getFilesDir(),"diagnostic-profile.json")),json,"PROFILE_REPORT_SAVED");
-                        result=summary+"\n"+saved;
+                        result=summary+"\n"+saved;written=true;
                     }catch(Exception|LinkageError e){
                         result="FAIL - profile summary/report: "+e+"; previous saved report is not current-run evidence.";
                     }
+                    Log.i("PS2Kit","PROFILE_RUN_END id="+runId+" status="+(written?outcome:"report_failed"));
                     final String message=result;
                     ui.post(()->{
                         profileFinishing=false;
@@ -474,6 +789,7 @@ public final class MainActivity extends Activity {
                     });
                 });
             }catch(RuntimeException e){
+                Log.i("PS2Kit","PROFILE_RUN_END id="+runId+" status=report_failed");
                 profileFinishing=false;profileStatus.setText("FAIL - profile worker unavailable: "+e);
                 if(!ended)profileStart.setEnabled(true);
             }

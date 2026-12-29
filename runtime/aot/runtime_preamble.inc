@@ -35,7 +35,15 @@ struct State {
     return true;
   }
   bool tick(u32 where){if(++steps>LIMIT){fail("STEP_LIMIT",where);return false;}pc=where;return true;}
-  bool valid(u64 addr,unsigned n){if(addr&(n-1)){fail("ALIGNMENT",pc);return false;}if(addr<DATA||addr-DATA>SIZE-n){fail("MAPPING",pc);return false;}return true;}
+  // Only the supported scalar byte/halfword/word/doubleword widths are
+  // valid. Validate width before subtraction, alignment masks or shifts.
+  // Check the entire extent before either load data or store mutates state.
+  bool valid(u64 addr,unsigned n){
+    if(n!=1&&n!=2&&n!=4&&n!=8){fail("INVALID_ACCESS_WIDTH",pc);return false;}
+    if(addr&(n-1)){fail("ALIGNMENT",pc);return false;}
+    if(addr<DATA||addr-DATA>SIZE-n){fail("MAPPING",pc);return false;}
+    return true;
+  }
   u64 load(u64 addr,unsigned n){if(!valid(addr,n))return 0;u64 v=0;for(unsigned i=0;i<n;i++)v|=u64(mem[addr-DATA+i])<<(i*8);return v;}
   void store(u64 addr,unsigned n,u64 v){if(!valid(addr,n))return;for(unsigned i=0;i<n;i++)mem[addr-DATA+i]=static_cast<unsigned char>(v>>(i*8));}
 };

@@ -1,0 +1,30 @@
+{
+  "id": "A41_jalr_delay_fault",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x01008009",
+    "0xde2a0001",
+    "0x24020063",
+    "0x00000000",
+    "0x24030063",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0x0000000000100010",
+    "16": "0x123456789abcdef0",
+    "17": "0x0000000000200000",
+    "10": "0x1122334455667788"
+  },
+  "data_hex": "1122334455667788",
+  "expected": {
+    "status": "fault",
+    "regs": {
+      "16": "0x0000000000100008"
+    },
+    "memory_patches": [],
+    "fault": "ALIGNMENT",
+    "fault_pc": 1048580,
+    "steps": 2
+  }
+}

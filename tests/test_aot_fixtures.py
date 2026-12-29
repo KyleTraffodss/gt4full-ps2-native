@@ -2,12 +2,14 @@
 import argparse
 import json
 import unittest
+from collections import Counter
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1] / "fixtures" / "aot"
 MASK = (1 << 64) - 1
 SENTINEL = 0x00300000
 DATA_SIZE = 4096
+FIXTURE_COUNT = 84
 
 def integer(v):
     if type(v) is int:
@@ -83,8 +85,16 @@ def verify_result(result):
 class FixtureTests(unittest.TestCase):
     def test_corpus(self):
         corpus=load_corpus()
-        self.assertEqual(len(corpus),43)
-        self.assertEqual({n.split("_")[0] for n in corpus},{f"A{i:02}" for i in range(1,29)})
+        self.assertEqual(len(corpus),FIXTURE_COUNT)
+        self.assertEqual({n.split("_")[0] for n in corpus},{f"A{i:02}" for i in range(1,45)})
+        earlier={name for name in corpus if int(name.split("_")[0][1:])<=28}
+        self.assertEqual(len(earlier),43)
+        w5={name for name in corpus if int(name.split("_")[0][1:])>=29}
+        self.assertEqual(len(w5),41)
+        self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in w5),
+                         {"ok":18,"fault":14,"rejected":9})
+        self.assertEqual(Counter(f["expected"]["status"] for f in corpus.values()),
+                         {"ok":32,"fault":36,"rejected":16})
         legacy={name for name in corpus if int(name.split("_")[0][1:])<=13}
         self.assertEqual(legacy,{
             "A01_wrap_zero","A02_shift_compare","A03_load_store",
@@ -101,7 +111,11 @@ class FixtureTests(unittest.TestCase):
                 if n not in legacy:
                     steps=f["expected"]["steps"]
                     self.assertIs(type(steps),int)
-                    self.assertTrue(0<=steps<=len(f["words"]))
+                    # W5 includes an intentionally exercised backward branch.
+                    # The expected count is a literal oracle and may exceed the
+                    # static word count, subject to the fixture runtime budget.
+                    bound=len(f["words"]) if n in earlier else 100001
+                    self.assertTrue(0<=steps<=bound)
                     self.assertEqual(steps==0,f["expected"]["status"]=="rejected")
                 derive(f)
     def test_anchors(self):
@@ -131,6 +145,51 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(derive(delay)[0][31],0x00100010)
         self.assertEqual(delay["expected"]["fault_pc"],0x0010000c)
 
+    def test_w5_anchors(self):
+        c=load_corpus()
+        f=c["A29_ld_sd_aligned"]
+        self.assertEqual(integer(f["words"][0]),0xde0afff8) # LD r10,-8(r16)
+        self.assertEqual(integer(f["words"][2]),0xfe080008) # SD r8,8(r16)
+        r,mem=derive(f)
+        self.assertEqual(r[11],0x923456781234ff80)
+        self.assertEqual(mem[:24].hex(),"1100ffeeddccbbaa00000000000000001122334455667788")
+        f=c["A30_ld_sd_page_edges"]
+        r,mem=derive(f)
+        self.assertEqual(r[9],0xfedcba9876543210)
+        self.assertEqual(mem[:8].hex(),"1032547698badcfe")
+        self.assertEqual(mem[-8:].hex(),"8877665544332211")
+        f=c["A31_sd_alignment_page_cross"]
+        self.assertEqual(f["expected"]["fault"],"ALIGNMENT")
+        self.assertEqual(derive(f)[1][-8:].hex(),"0000000000000000")
+        f=c["A32_ld_alignment_before_mapping"]
+        self.assertEqual(derive(f)[0][8],0x123456789abcdef0)
+        self.assertEqual(f["expected"]["fault_pc"],0x00100008)
+        self.assertEqual(derive(f)[1][:4].hex(),"10a53040")
+        self.assertEqual(integer(c["A33_blez_positive"]["words"][0]),0x19000003)
+        self.assertEqual(integer(c["A34_bgtz_positive"]["words"][0]),0x1d000003)
+        self.assertEqual(derive(c["A33_blez_positive"])[0][2],0x22)
+        self.assertEqual(derive(c["A34_bgtz_positive"])[0][2],0)
+        f=c["A36_bgez_backward"]
+        self.assertEqual(integer(f["words"][3]),0x0501fffe)
+        self.assertEqual(f["expected"]["steps"],13)
+        self.assertEqual(derive(f)[0][8:10],[0xffffffffffffffff,3])
+        f=c["A37_jalr_link_visible"]
+        self.assertEqual(integer(f["words"][0]),0x01008009)
+        self.assertEqual(derive(f)[0][16],0x00100008)
+        self.assertEqual(derive(f)[0][9],0x00100008)
+        self.assertEqual(derive(f)[0][31],SENTINEL)
+        self.assertEqual(derive(c["A38_jalr_capture_target"])[0][8],0)
+        self.assertEqual(integer(c["A39_jalr_zero_dest"]["words"][0]),0x01000009)
+        self.assertEqual(derive(c["A39_jalr_zero_dest"])[0][0],0)
+        f=c["A40_jalr_sentinel_is_unmapped"]
+        self.assertEqual(f["expected"]["fault"],"INDIRECT_TARGET_UNMAPPED")
+        self.assertEqual(derive(f)[0][16],0x00100008)
+        f=c["A41_jalr_delay_fault"]
+        self.assertEqual(f["expected"]["fault_pc"],0x00100004)
+        self.assertEqual(derive(f)[0][16],0x00100008)
+        self.assertEqual(derive(f)[0][10],0x1122334455667788)
+        self.assertEqual(c["A42_jalr_undefined_alias"]["expected"]["fault"],"UNDEFINED_JALR_ALIAS")
+
     @staticmethod
     def oracle_rows():
         rows=[]
@@ -146,7 +205,7 @@ class FixtureTests(unittest.TestCase):
 
     def test_checker_rejects_mutations(self):
         rows=self.oracle_rows()
-        self.assertEqual(verify_result({"fixtures":rows}),43)
+        self.assertEqual(verify_result({"fixtures":rows}),FIXTURE_COUNT)
         rows[0]["regs"][0]="0000000000000001"
         with self.assertRaises(AssertionError):
             verify_result({"fixtures":rows})
@@ -174,6 +233,42 @@ class FixtureTests(unittest.TestCase):
         row["memory_hex"]="1020"+row["memory_hex"][4:]
         with self.assertRaises(AssertionError):
             verify_result({"fixtures":rows})
+
+    def test_w5_checker_rejects_semantic_mutations(self):
+        # Deliberate fake-report corruptions exercise the independent
+        # checker before it consumes the actual native output.
+        for ident,field,value in (
+                ("A40_jalr_unmapped","status","ok"),
+                ("A41_jalr_delay_fault","fault_pc",0x00100000),
+                ("A32_ld_alignment_before_mapping","fault","MAPPING"),
+                ("A36_bgez_backward","steps",12),
+                ("A42_jalr_undefined_alias","fault","RESERVED_ENCODING")):
+            with self.subTest(ident=ident,field=field):
+                rows=self.oracle_rows()
+                row=next(r for r in rows if r["id"]==ident)
+                row[field]=value
+                with self.assertRaises(AssertionError):
+                    verify_result({"fixtures":rows})
+        for ident,reg,value in (
+                ("A37_jalr_link_visible",9,"0000000000300000"),
+                ("A38_jalr_capture_target",8,"0000000000100010"),
+                ("A39_jalr_zero_dest",0,"0000000000100008"),
+                ("A41_jalr_delay_fault",16,"123456789abcdef0"),
+                ("A31_ld_alignment",8,"0000000000000000"),
+                ("A33_blez_positive",2,"0000000000000000")):
+            with self.subTest(ident=ident,reg=reg):
+                rows=self.oracle_rows()
+                row=next(r for r in rows if r["id"]==ident)
+                row["regs"][reg]=value
+                with self.assertRaises(AssertionError):
+                    verify_result({"fixtures":rows})
+        for ident in ("A30_ld_sd_page_edges","A31_sd_alignment_page_cross"):
+            with self.subTest(ident=ident):
+                rows=self.oracle_rows()
+                row=next(r for r in rows if r["id"]==ident)
+                row["memory_hex"]=row["memory_hex"][:-2]+"ff"
+                with self.assertRaises(AssertionError):
+                    verify_result({"fixtures":rows})
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)

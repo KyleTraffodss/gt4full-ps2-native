@@ -1,0 +1,23 @@
+{
+  "id": "A44_blez_static_target_untaken",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x24020007",
+    "0x19007fff",
+    "0x00000000",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0x0000000000000001"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "rejected",
+    "regs": {},
+    "memory_patches": [],
+    "fault": "STATIC_TARGET_UNMAPPED",
+    "fault_pc": 1048580,
+    "steps": 0
+  }
+}

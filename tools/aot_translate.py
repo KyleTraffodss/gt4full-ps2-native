@@ -70,6 +70,12 @@ def dec(word,pc):
         if fn==8:
             if rt or rd or sh: err("RESERVED_ENCODING")
             return ("JR",rs)
+        if fn==9:
+            if rt or sh: err("RESERVED_ENCODING")
+            # Same-register alias is undefined on EE, not a supported encoding
+            # whose behavior the synthetic runner may guess.
+            if rd==rs: err("UNDEFINED_JALR_ALIAS")
+            return "JALR",(rs,rd)
         if fn in (0x21,0x23,0x24,0x25,0x26,0x27,0x2a,0x2b,0x2d,0x2f):
             if sh: err("RESERVED_ENCODING")
             data={
@@ -98,10 +104,28 @@ def dec(word,pc):
         name,n={0x28:("SB",1),0x29:("SH",2),0x2b:("SW",4),0x3f:("SD",8)}[op]
         return name,f"s.store({a}+u64({si}),{n},{b}); if(s.faulted) goto fault;"
     if op in (4,5):return ("BEQ" if op==4 else "BNE",(rs,rt,pc+4+si*4))
+    if op in (6,7):
+        if rt:err("RESERVED_ENCODING")
+        return ("BLEZ" if op==6 else "BGTZ",(rs,rt,pc+4+si*4))
+    if op==1 and rt in (0,1):
+        return ("BLTZ" if rt==0 else "BGEZ",(rs,rt,pc+4+si*4))
+    # Other REGIMM operations (including likely/link variants) are not modeled.
     if op in (2,3):return ("J" if op==2 else "JAL",((pc+4)&0xf0000000)|((word&0x03ffffff)<<2))
     err("UNSUPPORTED_OPCODE")
 
-CONTROL={"J","JAL","JR","BEQ","BNE"}
+BRANCH={"BEQ","BNE","BLEZ","BGTZ","BLTZ","BGEZ"}
+INDIRECT={"JR","JALR"}
+CONTROL={"J","JAL"}|BRANCH|INDIRECT
+
+def predicate(name,rs,rt):
+    a,b=f"s.get({rs})",f"s.get({rt})"
+    # Compare the represented low 64-bit pattern with zero using unsigned
+    # bit-based signed-less-than. No conversion to a host signed integer.
+    return {
+        "BEQ":f"{a}=={b}", "BNE":f"{a}!={b}",
+        "BLEZ":f"!slt(0ULL,{a})", "BGTZ":f"slt(0ULL,{a})",
+        "BLTZ":f"slt({a},0ULL)", "BGEZ":f"!slt({a},0ULL)",
+    }[name]
 
 def emit(id,idx,words,regs,data):
     end=TEXT+4*len(words)
@@ -118,7 +142,7 @@ def emit(id,idx,words,regs,data):
             if name in CONTROL:
                 if i+1==len(words):raise Reject(pc,words[i],"MISSING_DELAY_SLOT")
                 if decoded[i+1][0] in CONTROL:raise Reject(pc+4,words[i+1],"CONTROL_IN_DELAY_SLOT")
-                dest=arg[2] if name in {"BEQ","BNE"} else arg if name in {"J","JAL"} else None
+                dest=arg[2] if name in BRANCH else arg if name in {"J","JAL"} else None
                 if dest is not None and not target(dest):raise Reject(pc,words[i],"STATIC_TARGET_UNMAPPED")
         lines=[f"std::string run_{idx}(){{"]+setup+["u64 indirect=0; u32 indirect_pc=0; bool taken=false;",f"goto {label(TEXT)};"]
         def jump(pc):
@@ -131,18 +155,24 @@ def emit(id,idx,words,regs,data):
                 lines.extend([arg,jump(pc+4)])
                 continue
             d=decoded[i+1][1]
-            if name in ("BEQ","BNE"):
-                a,b,dest=arg; cmp="==" if name=="BEQ" else "!="
-                lines.append(f"taken=s.get({a}){cmp}s.get({b});")
+            if name in BRANCH:
+                a,b,dest=arg
+                lines.append(f"taken={predicate(name,a,b)};")
             elif name=="JR": lines.append(f"indirect=s.get({arg}); indirect_pc={pc}u;")
+            elif name=="JALR":
+                src,link=arg
+                lines.append(f"indirect=s.get({src}); indirect_pc={pc}u;")
+                lines.append(f"s.set({link},{pc+8}u);")
             elif name=="JAL":lines.append(f"s.set(31,{pc+8}u);")
             lines.extend([f"if(!s.tick({pc+4}u))goto fault;",d])
-            if name in ("BEQ","BNE"):lines.extend(["if(taken){"+jump(dest)+"}",jump(pc+8)])
-            elif name=="JR":
-                lines.append(f"if(indirect==RET)return record(\"{id}\",s,\"ok\");")
+            if name in BRANCH:lines.extend(["if(taken){"+jump(dest)+"}",jump(pc+8)])
+            elif name in INDIRECT:
+                # RET is a synthetic harness exit protocol for JR only, not a
+                # mapped callee that JALR may claim to invoke successfully.
+                if name=="JR":lines.append(f"if(indirect==RET)return record(\"{id}\",s,\"ok\");")
                 lines.append("goto dispatch_indirect;")
             else: lines.append(jump(arg))
-        if any(n=="JR" for n,_ in decoded):
+        if any(n in INDIRECT for n,_ in decoded):
             lines.append("dispatch_indirect: switch(indirect){")
             lines += [f"case {p}u: goto {label(p)};" for p in range(TEXT,end,4)]
             lines.append('default:s.fail("INDIRECT_TARGET_UNMAPPED",indirect_pc);goto fault;}')

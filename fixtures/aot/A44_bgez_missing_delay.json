@@ -1,0 +1,20 @@
+{
+  "id": "A44_bgez_missing_delay",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x24020007",
+    "0x0501ffff"
+  ],
+  "initial_regs": {
+    "8": "0x0000000000000000"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "rejected",
+    "regs": {},
+    "memory_patches": [],
+    "fault": "MISSING_DELAY_SLOT",
+    "fault_pc": 1048580,
+    "steps": 0
+  }
+}

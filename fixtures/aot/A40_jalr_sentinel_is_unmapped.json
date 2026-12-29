@@ -1,0 +1,27 @@
+{
+  "id": "A40_jalr_sentinel_is_unmapped",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x01008009",
+    "0x24020007",
+    "0x24030063",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0x0000000000300000",
+    "16": "0x123456789abcdef0"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "fault",
+    "regs": {
+      "16": "0x0000000000100008",
+      "2": "0x0000000000000007"
+    },
+    "memory_patches": [],
+    "fault": "INDIRECT_TARGET_UNMAPPED",
+    "fault_pc": 1048576,
+    "steps": 2
+  }
+}

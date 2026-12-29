@@ -1,0 +1,43 @@
+{
+  "id": "A30_ld_sd_page_edges",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0xfe080000",
+    "0xde090000",
+    "0xde2a0000",
+    "0xfe0a0000",
+    "0xde0b0000",
+    "0xfe280000",
+    "0xde2c0000",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "16": "0x0000000000200ff8",
+    "17": "0x0000000000200000",
+    "8": "0xfedcba9876543210"
+  },
+  "data_hex": "8877665544332211",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "9": "0xfedcba9876543210",
+      "10": "0x1122334455667788",
+      "11": "0x1122334455667788",
+      "12": "0xfedcba9876543210"
+    },
+    "memory_patches": [
+      {
+        "offset": 0,
+        "hex": "1032547698badcfe"
+      },
+      {
+        "offset": 4088,
+        "hex": "8877665544332211"
+      }
+    ],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 9
+  }
+}

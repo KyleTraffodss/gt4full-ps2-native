@@ -7,6 +7,10 @@ import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.UUID;
+import android.content.UriPermission;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -71,6 +75,49 @@ final class SharedTree {
         }
         requireDirectory(found,name);
         return found;
+    }
+
+    /** Explicit export of privately saved synthetic JSON, new UUID only, exact readback. */
+    String exportFixtureReport(byte[] raw,int limit) throws IOException {
+        if(raw==null||raw.length==0||limit<=0||raw.length>limit)throw new IOException("Invalid export size");
+        boolean granted=false;
+        for(UriPermission permission:resolver.getPersistedUriPermissions()){
+            if(selected.equals(permission.getUri())&&permission.isReadPermission()&&permission.isWritePermission()){granted=true;break;}
+        }
+        if(!granted)throw new IOException("Persisted read/write gt4-native tree grant required");
+        requireDirectory(savegame,"savegame");
+        if(!AUTH.equals(savegame.getAuthority())||!(ROOT_ID+"/savegame").equals(DocumentsContract.getDocumentId(savegame)))
+            throw new IOException("Unexpected savegame identity");
+        String name="PS2Kit-fixture-report-"+UUID.randomUUID()+".json";
+        for(Entry e:list(savegame))if(name.equalsIgnoreCase(e.name))throw new IOException("Export name already exists");
+        Uri created=DocumentsContract.createDocument(resolver,savegame,"application/json",name);
+        String expected=ROOT_ID+"/savegame/"+name;
+        if(created==null||!AUTH.equals(created.getAuthority())||!expected.equals(DocumentsContract.getDocumentId(created)))
+            throw new IOException("Provider did not create exactly requested report; no bytes written");
+        Uri output=null;
+        for(Entry e:list(savegame)){
+            if(!name.equalsIgnoreCase(e.name))continue;
+            if(output!=null||!name.equals(e.name)||Document.MIME_TYPE_DIR.equals(e.mime)||
+                !expected.equals(DocumentsContract.getDocumentId(e.uri)))throw new IOException("Unexpected report document identity");
+            output=e.uri;
+        }
+        if(output==null)throw new IOException("Created report not listed");
+        try(OutputStream stream=resolver.openOutputStream(output,"w")){
+            if(stream==null)throw new IOException("Report output unavailable");
+            stream.write(raw);
+        }
+        byte[] buffer=new byte[4096];int offset=0;
+        try(InputStream in=resolver.openInputStream(output)){
+            if(in==null)throw new IOException("Report readback unavailable");
+            int n;
+            while((n=in.read(buffer))!=-1){
+                if(n>raw.length-offset)throw new IOException("Export readback longer than original");
+                for(int i=0;i<n;i++)if(buffer[i]!=raw[offset+i])throw new IOException("Export readback differs");
+                offset+=n;
+            }
+        }
+        if(offset!=raw.length)throw new IOException("Export readback shorter than original");
+        return name;
     }
 
     static final class Entry {

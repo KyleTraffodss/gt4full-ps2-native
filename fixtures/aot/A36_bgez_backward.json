@@ -1,0 +1,26 @@
+{
+  "id": "A36_bgez_backward",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x24080002",
+    "0x24090000",
+    "0x6508ffff",
+    "0x0501fffe",
+    "0x25290001",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {},
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "8": "0xffffffffffffffff",
+      "9": "0x0000000000000003"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 13
+  }
+}

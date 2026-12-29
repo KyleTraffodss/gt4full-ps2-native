@@ -1,0 +1,33 @@
+{
+  "id": "A37_jalr_link_visible",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x01008009",
+    "0x66090000",
+    "0x24020022",
+    "0x03e00008",
+    "0x00000000",
+    "0x00000000",
+    "0x24030033",
+    "0x02000008",
+    "0x24040044"
+  ],
+  "initial_regs": {
+    "8": "0x0000000000100018"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "16": "0x0000000000100008",
+      "9": "0x0000000000100008",
+      "2": "0x0000000000000022",
+      "3": "0x0000000000000033",
+      "4": "0x0000000000000044"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 8
+  }
+}

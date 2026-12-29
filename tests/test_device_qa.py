@@ -1,0 +1,219 @@
+"""Synthetic mocks only: no adb, phone, real files, or native result claims."""
+import importlib.util
+from pathlib import Path
+import sys
+import unittest
+
+SPEC=importlib.util.spec_from_file_location("ps2_device_qa",Path(__file__).resolve().parents[1]/"scripts/device-qa.py")
+qa=importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name]=qa
+SPEC.loader.exec_module(qa)
+
+AUTH=b"List of devices attached\nMOCK-123\tdevice\n"
+PKG=qa.PACKAGE
+REPORT=qa.REPORTS["fixture"][0]
+META=["shell","run-as",PKG,"stat","-c","%i:%s:%Y:%y",REPORT]
+READ=["exec-out","run-as",PKG,"cat",REPORT]
+
+
+class SequenceRunner:
+    def __init__(self,steps):
+        self.steps=list(steps)
+        self.calls=[]
+    def __call__(self,args,timeout):
+        assert self.steps, ("extra command",args)
+        wanted,result=self.steps.pop(0)
+        assert args==wanted,(wanted,args)
+        assert 0<timeout<=120
+        self.calls.append(args)
+        return result
+
+
+def device_runner(steps):
+    return SequenceRunner([(["adb","devices"],qa.Result(0,AUTH))]+
+        [(["adb","-s","MOCK-123",*a],r) for a,r in steps])
+
+
+def meta(data,inode=7,epoch=10):
+    return f"{inode}:{len(data)}:{epoch}:1970-01-01 00:00:10.012345678 +0000\n".encode()
+
+
+class FakeClock:
+    def __init__(self):
+        self.value=0
+    def monotonic(self):
+        return self.value
+    def sleep(self,x):
+        self.value+=x
+
+
+class PollDevice:
+    def __init__(self,states,markers=()):
+        self.states=list(states)
+        self.markers=set(markers)
+    def snapshot(self,_):
+        state=self.states.pop(0) if len(self.states)>1 else self.states[0]
+        if isinstance(state, Exception):
+            raise state
+        return state
+    def project_markers(self,_):
+        return self.markers
+    def sample_pss(self):
+        return 1000
+    def sample_thermal(self):
+        return 0
+    def sample_frame_stats(self):
+        return {"status":"UNAVAILABLE"}
+
+
+class QATests(unittest.TestCase):
+    def test_device_selection(self):
+        self.assertEqual(qa.select_device(AUTH,"MOCK-123"),"MOCK-123")
+        cases=[b"List of devices attached\n",b"List of devices attached\nX\tunauthorized\n",
+               b"List of devices attached\nX\toffline\n",AUTH+b"Y\tdevice\n",
+               AUTH+b"X\toffline\n",b"daemon missing\n",b"List of devices attached\nX;bad\tdevice\n"]
+        for value in cases:
+            with self.subTest(value=value),self.assertRaises(qa.QAError):
+                qa.select_device(value)
+        with self.assertRaises(qa.QAError):
+            qa.select_device(AUTH,"WRONG")
+
+    def test_no_live_without_explicit_allow(self):
+        # No path/access before missing authorization gate, never device.
+        self.assertEqual(qa.main(["--mode","fixture","--apk","ignored.apk","--sha256","a"*64]),2)
+
+    def test_permission_denied_not_missing(self):
+        for code in (0,1):
+            runner=device_runner([(META,qa.Result(code,b"run-as: package not debuggable: "+PKG.encode()))])
+            d=qa.Device("adb",runner=runner)
+            with self.assertRaises(qa.QAError) as cm:
+                d.snapshot("fixture")
+            self.assertNotIsInstance(cm.exception,qa.MissingReport)
+            self.assertFalse(runner.steps)
+
+    def test_real_missing_explicit_enoent(self):
+        runner=device_runner([(META,qa.Result(1,b"",f"stat: '{REPORT}': No such file or directory".encode()))])
+        with self.assertRaises(qa.MissingReport):
+            qa.Device("adb",runner=runner).snapshot("fixture")
+
+    def test_exit_zero_cat_error_rejected(self):
+        invalid=b"run-as: package not debuggable: org.dot.ps2kit"
+        runner=device_runner([(META,qa.Result(0,meta(invalid))), (READ,qa.Result(0,invalid))])
+        d=qa.Device("adb",runner=runner)
+        with self.assertRaises(qa.QAError) as cm:
+            d.snapshot("fixture")
+        self.assertNotIsInstance(cm.exception,qa.UnstableReport)
+        self.assertFalse(runner.steps)
+
+    def test_read_valid_and_race(self):
+        data=b'{"fixtures":[{"id":"SYNTHETIC"}]}'
+        runner=device_runner([(META,qa.Result(0,meta(data))), (READ,qa.Result(0,data)),
+                              (META,qa.Result(0,meta(data)))])
+        snap=qa.Device("adb",runner=runner).snapshot("fixture")
+        self.assertEqual(snap.sha256,qa.digest(data))
+        self.assertEqual(snap.data,data)
+        self.assertFalse(runner.steps)
+        runner=device_runner([(META,qa.Result(0,meta(data))), (READ,qa.Result(0,data)),
+                              (META,qa.Result(0,meta(data,inode=8)))])
+        with self.assertRaises(qa.UnstableReport):
+            qa.Device("adb",runner=runner).snapshot("fixture")
+
+    def test_reject_bad_json_and_oversize(self):
+        for data in (b"",b"{}",b'{"k":1,"k":2}',b'{"x":NaN}',b"[]",b"cat: error"):
+            if data==b"{}":
+                self.assertEqual(qa.unique_json(data),{})
+            else:
+                with self.assertRaises(qa.QAError):
+                    qa.unique_json(data)
+        with self.assertRaises(qa.QAError):
+            qa.parse_stat(f"7:{qa.MAX_REPORT+1}:10:stamp".encode())
+
+    def test_freshness_same_hash_different_inode_vs_stale(self):
+        data=b'{"fixtures":[]}'
+        old=qa.Snapshot(1,len(data),10,"stamp1",qa.digest(data),data)
+        new=qa.Snapshot(2,len(data),10,"stamp2",qa.digest(data),data)
+        fake=FakeClock()
+        fresh,e=qa.wait_for_fresh(PollDevice([old,new]),"fixture",old,set(),4,
+            monotonic=fake.monotonic,sleep=fake.sleep,announce=lambda _:None)
+        self.assertEqual(fresh,new)
+        self.assertEqual(fresh.sha256,old.sha256)
+        self.assertFalse(e["start_marker_observed"])
+        fake=FakeClock()
+        with self.assertRaisesRegex(qa.QAError,"No fresh"):
+            qa.wait_for_fresh(PollDevice([old]),"fixture",old,set(),3,
+                monotonic=fake.monotonic,sleep=fake.sleep,announce=lambda _:None)
+
+    def test_fresh_after_absent_marker_profile(self):
+        data=b'{}'
+        new=qa.Snapshot(1,len(data),10,"stamp",qa.digest(data),data)
+        fake=FakeClock()
+        msg=[]
+        fresh,e=qa.wait_for_fresh(PollDevice([qa.MissingReport(),new],{("begin","synth-id",None)}),
+             "profile",None,set(),5,monotonic=fake.monotonic,sleep=fake.sleep,announce=msg.append)
+        self.assertTrue(e["start_marker_observed"])
+        self.assertEqual(e["poll_transient_count"],1)
+        self.assertEqual(e["app_samples"][0]["app_pss_kib"],1000)
+        self.assertEqual(fresh,new)
+        self.assertTrue(any("START_MARKER_OBSERVED" in s for s in msg))
+
+    def test_apk_path_and_hash_fail_closed(self):
+        path="/data/app/~~hash/org.dot.ps2kit-a==/base.apk"
+        data=f"package:{path}\n".encode()
+        self.assertEqual(qa.parse_pm_path(data),path)
+        self.assertEqual(qa.parse_sha_sum(f"{'a'*64}  {path}\n".encode(),path),"a"*64)
+        for bad in (b"package:/sdcard/a.apk\n",data+b"package:/data/app/split.apk\n",
+                    b"package:/data/app/x;cat/base.apk\n"):
+            with self.assertRaises(qa.QAError):
+                qa.parse_pm_path(bad)
+        with self.assertRaises(qa.QAError):
+            qa.parse_sha_sum(b"x",path)
+        with self.assertRaises(qa.QAError):
+            qa.pinned("123")
+
+    def test_badging_expected_package_debug_abi(self):
+        good=b"package: name='org.dot.ps2kit' versionCode='5' versionName='0.5.0'\napplication-debuggable\nnative-code: 'arm64-v8a'\n"
+        self.assertEqual(qa.parse_badging(good)["version_code"],5)
+        for invalid in (good.replace(b"org.dot.ps2kit",b"other.app"),
+                        good.replace(b"arm64-v8a",b"x86_64"),
+                        good.replace(b"application-debuggable\n",b"")):
+            with self.assertRaises(qa.QAError):
+                qa.parse_badging(invalid)
+
+    def test_metrics_arithmetic_and_frame_scope(self):
+        out=qa.metrics_ms([10,20,30])
+        self.assertEqual(out["median_interval_fps"],50)
+        self.assertAlmostEqual(out["one_percent_low_fps"],1000/30)
+        self.assertEqual((out["p95_ms"],out["p99_ms"]),(30,30))
+        self.assertIsNone(qa.metrics_ms([])["median_interval_fps"])
+        self.assertEqual(qa.metrics_ms([2,3,4,5],False)["median_ms"],3.5)
+        self.assertEqual(qa.parse_pss_kib("TOTAL PSS: 1234  TOTAL RSS: 999"),1234)
+        self.assertIsNone(qa.parse_pss_kib("TOTAL 1234 1234"))
+        self.assertEqual(qa.parse_thermal("Thermal Status: 2"),2)
+        s="---PROFILEDATA---\nFlags,IntendedVsync,FrameCompleted,\n0,1000000,11000000,\n1,1,2,\n0,3,2,\n---PROFILEDATA---"
+        f=qa.parse_framestats(s)
+        self.assertEqual(f["median_ms"],10)
+        self.assertNotIn("median_interval_fps",f)
+        self.assertEqual(f["count"],1)
+
+    def test_profile_explicit_outcomes(self):
+        series={"count":3,"sample_count":3,"approximate_quantiles":False,
+                "median":20,"p95":30,"p99":30,"max":30,"mean":20}
+        interval={**series,"median_fps":50,"one_percent_low_fps":1000/30}
+        obj={"schema":"canvas-diagnostic-v1","status":"timer_completed",
+            "target_ms":900000,"elapsed_ms":900010,"logical_width":1280,"logical_height":720,
+            "callback_count":100,"draw_count":100,"input_events":0,
+            "presentation_fps":None,"gpu_timing_ms":None,"touch_to_photon_ms":None,
+            "retail_game_performance":None,"callback_arrival_interval_ms":interval,
+            "draw_arrival_interval_ms":interval,"draw_work_elapsed_ms":series,
+            "latest_input_to_draw_begin_ms":series}
+        self.assertEqual(qa.valid_profile(obj)["status"],"timer_completed")
+        for status in ("cancelled","interrupted"):
+            self.assertEqual(qa.valid_profile({**obj,"status":status,"elapsed_ms":2000})["status"],status)
+        for patch in ({"elapsed_ms":899999},{"status":"running"},{"gpu_timing_ms":1},
+                      {"callback_count":0},{"callback_arrival_interval_ms":{**interval,"median_fps":100}}):
+            with self.assertRaises(qa.QAError):
+                qa.valid_profile({**obj,**patch})
+
+
+if __name__=="__main__":
+    unittest.main()

@@ -1,0 +1,21 @@
+# W5 CPU: canonical low-64-bit scalar control and memory
+
+Baseline: verified W4 revision `7b07c34942ecc32e242e9a28696f47112b4fee99` (43/43 host and ARM64 fixtures reported in the W4 checkpoint). This change extends only the synthetic AOT translator and its generated C++ runtime preamble. No game binary, assets, BIOS, or soundtrack were used or generated.
+
+## Implemented scope
+
+- `LD` (primary opcode 0x37) and `SD` (0x3f) were already decoded as 8-byte little-endian scalar accesses. The runtime now rejects any width other than 1, 2, 4 or 8 before performing masks, subtraction or shifts. It checks alignment, then the complete extent in the data page, before reading or writing. A failed load leaves its destination unchanged, including base/destination aliases; a failed store leaves memory untouched. The last valid aligned doubleword begins at DATA+4096-8. Misalignment reports `ALIGNMENT` even when unmapped; aligned out-of-range accesses report `MAPPING`. An impossible width under the current decoder reports `INVALID_ACCESS_WIDTH`.
+- `BLEZ` (0x06) and `BGTZ` (0x07) accept only rt=0; other encodings reject as `RESERVED_ENCODING`. REGIMM `BLTZ` (rt=0) and `BGEZ` (rt=1) are supported; other REGIMM selectors remain `UNSUPPORTED_OPCODE`.
+- Signed conditions compare the represented low 64-bit GPR pattern against zero using unsigned sign-bit-aware comparisons. The condition is captured before the delay instruction executes. Normal branches execute the slot regardless of taken/untaken direction; static targets must be within the translated text even if the branch is untaken. Missing slots or another control transfer in a slot fail closed.
+- `JALR` (SPECIAL function 0x09) requires rt=0, sh=0 and distinct rs/rd. Reserved fields produce `RESERVED_ENCODING`; undefined same-register forms produce `UNDEFINED_JALR_ALIAS`. Target captured before writing the link (PC+8), then the slot executes once. rd=0 is valid with a distinct source and discards the link. Existing JR and new JALR use a single translated-label dispatch table. A delay-slot fault is reported at the slot PC. An indirect target outside that table reports `INDIRECT_TARGET_UNMAPPED` at the branch PC after the slot/link. The synthetic RET sentinel only terminates JR, not JALR.
+- This is a canonical, full-64-bit arithmetic synthetic address model with one mapped data page and a mapped translated code region. Real EE virtual addresses use low 32 bits plus address translation. No aliases, TLB, exception EPC/BD behavior, misaligned merge instructions, full 128-bit register state or branch-likely/link variants are claimed. The synthetic model checks the resulting full 64-bit address, not real hardware virtual-address truncation. The shared dispatch is selection of compiled labels, not runtime opcode interpretation.
+
+## Semantics reference
+
+Architecture facts were cross-checked against the [EE Core Instruction Set Manual v6, publicly indexed archive](https://docs.alexrp.com/mips/ee_insns.pdf) sections BGEZ, BGTZ, BLEZ, BLTZ, JALR, LD, SD (instruction definitions; no proprietary text or code copied), [MIPS64 ISA Volume II-A v6.03](https://s3-eu-west-1.amazonaws.com/downloads-mips/documents/MD00087-2B-MIPS64BIS-AFP-06.03.pdf) for scalar/delayed-control context, and [PCSX2 R5900OpcodeImpl.cpp](https://github.com/PCSX2/pcsx2/blob/master/pcsx2/R5900OpcodeImpl.cpp) for EE doubleword alignment/addressing context. No upstream source was imported. Diagnostic names, page boundaries and RET behavior are local harness decisions, not hardware exception claims.
+
+## A1 observed validation (Laptop, 2026-12-29)
+
+- PASS, exit 0: direct Python checks on eight decode mappings, seven reject mappings, four signed-predicate/pre-delay emitted-C++ checks; JALR shared dispatch/link/slot emission ordering; LD/SD width and pre-mutation guard ordering; thirteen static control/target rejection checks. These prove source/translation checks only, not native behavior.
+- PASS, exit 0: `python -B -m unittest discover -s tests -p test_aot_adversarial.py -v`, 5/5, 14.126 seconds.
+- A2 owns independent W5 fixture/oracle records. Host/ARM64 expanded fixture outcomes, integrated regressions and APK verification remain for parent-controlled serial runs. GT4 execution, game compatibility and performance are not established.

@@ -1,0 +1,29 @@
+{
+  "id": "A38_jalr_capture_target",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x01008009",
+    "0x64080000",
+    "0x24020063",
+    "0x00000000",
+    "0x24030007",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0x0000000000100010"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "8": "0x0000000000000000",
+      "16": "0x0000000000100008",
+      "3": "0x0000000000000007"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 5
+  }
+}

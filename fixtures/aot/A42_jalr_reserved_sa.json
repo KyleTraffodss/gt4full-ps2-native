@@ -1,0 +1,24 @@
+{
+  "id": "A42_jalr_reserved_sa",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x24020007",
+    "0x01008049",
+    "0x00000000",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0x000000000010000c",
+    "16": "0x123456789abcdef0"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "rejected",
+    "regs": {},
+    "memory_patches": [],
+    "fault": "RESERVED_ENCODING",
+    "fault_pc": 1048580,
+    "steps": 0
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "id": "A34_bgtz_positive",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x1d000003",
+    "0x6408ffff",
+    "0x24020022",
+    "0x24040044",
+    "0x24030033",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0x0000000080000000"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "8": "0xffffffffffffffff",
+      "3": "0x0000000000000033"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 5
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "id": "A60_hle_opt_in_required",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x64020007",
+    "0x03fffe0d",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "2": "0x1122334455667788",
+    "3": "0x8877665544332211",
+    "4": "0x000000000020000d",
+    "5": "0x000000000020000d",
+    "16": "0x0000000000200000"
+  },
+  "data_hex": "10a53040",
+  "expected": {
+    "status": "rejected",
+    "regs": {},
+    "memory_patches": [],
+    "fault": "UNSUPPORTED_SPECIAL",
+    "fault_pc": 1048580,
+    "steps": 0
+  }
+}

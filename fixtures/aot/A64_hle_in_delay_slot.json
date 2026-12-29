@@ -1,0 +1,30 @@
+{
+  "id": "A64_hle_in_delay_slot",
+  "provenance": "Authored synthetic fixture; no game content",
+  "bridge_mode": "synthetic-host-services-v1",
+  "words": [
+    "0x64020007",
+    "0x10000002",
+    "0x03fffe0d",
+    "0x00000000",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "2": "0x1122334455667788",
+    "3": "0x8877665544332211",
+    "4": "0x0000000000200000",
+    "5": "0x0000000000200060",
+    "16": "0x0000000000200000",
+    "8": "0x0000000000000001"
+  },
+  "data_hex": "10f10000000000000000000000000000000000000000000000000000000000000000000000000000cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "expected": {
+    "status": "rejected",
+    "regs": {},
+    "memory_patches": [],
+    "fault": "HARNESS_IN_DELAY_SLOT",
+    "fault_pc": 1048584,
+    "steps": 0
+  }
+}

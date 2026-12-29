@@ -9,7 +9,7 @@ BASE = Path(__file__).resolve().parents[1] / "fixtures" / "aot"
 MASK = (1 << 64) - 1
 SENTINEL = 0x00300000
 DATA_SIZE = 4096
-FIXTURE_COUNT = 179
+FIXTURE_COUNT = 192
 
 def integer(v):
     if type(v) is int:
@@ -86,7 +86,7 @@ class FixtureTests(unittest.TestCase):
     def test_corpus(self):
         corpus=load_corpus()
         self.assertEqual(len(corpus),FIXTURE_COUNT)
-        self.assertEqual({n.split("_")[0] for n in corpus},{f"A{i:02}" for i in range(1,60)})
+        self.assertEqual({n.split("_")[0] for n in corpus},{f"A{i:02}" for i in range(1,65)})
         earlier={name for name in corpus if int(name.split("_")[0][1:])<=28}
         self.assertEqual(len(earlier),43)
         w5={name for name in corpus if 29<=int(name.split("_")[0][1:])<=44}
@@ -101,12 +101,20 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(len(w7),55)
         self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in w7),
                          {"ok":34,"fault":1,"rejected":20})
-        w8=set(corpus)-(original|w7)
+        w8={name for name in corpus if 53<=int(name.split("_")[0][1:])<=59}
         self.assertEqual(len(w8),40)
         self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in w8),
                          {"ok":26,"fault":6,"rejected":8})
+        w9=set(corpus)-(original|w7|w8)
+        self.assertEqual(len(w9),13)
+        self.assertTrue(all(60<=int(n.split("_")[0][1:])<=64 for n in w9))
+        self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in w9),
+                         {"ok":9,"rejected":4})
+        opt_in={n for n,f in corpus.items() if "bridge_mode" in f}
+        self.assertEqual(opt_in,w9-{"A60_hle_opt_in_required","A60_gif_opt_in_required"})
+        self.assertTrue(all(corpus[n]["bridge_mode"]=="synthetic-host-services-v1" for n in opt_in))
         self.assertEqual(Counter(f["expected"]["status"] for f in corpus.values()),
-                         {"ok":93,"fault":43,"rejected":43})
+                         {"ok":102,"fault":43,"rejected":47})
         legacy={name for name in corpus if int(name.split("_")[0][1:])<=13}
         self.assertEqual(legacy,{
             "A01_wrap_zero","A02_shift_compare","A03_load_store",
@@ -489,6 +497,192 @@ class FixtureTests(unittest.TestCase):
         row["memory_hex"]=row["memory_hex"][:16]+"1032547698badcfe"+row["memory_hex"][32:]
         with self.assertRaises(AssertionError):
             verify_result({"fixtures":rows})
+
+    def test_w9_bridge_literal_packets(self):
+        # Wire-level contract checks, from the documented synthetic ABI rather
+        # than the translator or generated runtime. The expected report must
+        # contain full 32-register and 4096-byte state, not only return codes.
+        c=load_corpus()
+        base=0x00200000
+        hle,gif=0x03fffe0d,0x03fffe4d
+        sentinel2,sentinel3=0x1122334455667788,0x8877665544332211
+        def unpack_le(buf,widths):
+            fields=[]
+            off=0
+            for width in widths:
+                self.assertLessEqual(off+width,len(buf))
+                fields.append(int.from_bytes(buf[off:off+width],"little"))
+                off+=width
+            self.assertEqual(off,len(buf))
+            return fields
+
+        for n,marker in (("A60_hle_opt_in_required",hle),("A60_gif_opt_in_required",gif)):
+            f=c[n]
+            self.assertNotIn("bridge_mode",f)
+            self.assertEqual([integer(x) for x in f["words"]],
+                             [0x64020007,marker,0x03e00008,0])
+            self.assertEqual(f["expected"]["fault"],"UNSUPPORTED_SPECIAL")
+            self.assertEqual(f["expected"]["fault_pc"],0x100004)
+            self.assertEqual(f["expected"]["steps"],0)
+            self.assertEqual(derive(f)[0][2:4],[sentinel2,sentinel3])
+
+        f=c["A61_hle_clock_alias"]
+        regs,mem=derive(f)
+        initial=bytes.fromhex(f["data_hex"])
+        self.assertEqual(regs[2:6],[0,0,base+13,base+13])
+        self.assertEqual(unpack_le(initial[13:53],[4,4,8,8,8,8]),[0xf110,0,0,0,0,0])
+        self.assertEqual(mem[:13],bytes([0xcc])*13)
+        self.assertEqual(mem[13:77],bytes(64)) # 64-byte aliased reply
+        self.assertEqual(mem[77:100],bytes([0xcc])*23)
+
+        f=c["A61_hle_open_read_roundtrip"]
+        regs,mem=derive(f)
+        ini=bytes.fromhex(f["data_hex"])
+        opwords=[integer(x) for x in f["words"]]
+        self.assertEqual(opwords,[hle,0xde080080,0xfe080108,
+                                  0x66040100,0x66050140,hle,0xde0a0190,0x03e00008,0])
+        # LD r8,128(r16) and SD r8,264(r16) transport the actual handle rather
+        # than assuming it was pre-populated in the second request.
+        self.assertEqual((opwords[1]>>26,(opwords[1]>>21)&31,(opwords[1]>>16)&31,opwords[1]&65535),
+                         (0x37,16,8,128))
+        self.assertEqual((opwords[2]>>26,(opwords[2]>>21)&31,(opwords[2]>>16)&31,opwords[2]&65535),
+                         (0x3f,16,8,264))
+        self.assertEqual(unpack_le(ini[:40],[4,4,8,8,8,8]),[0xf101,0,0,0,base+64,11])
+        self.assertEqual(ini[64:75],b"fixture.bin")
+        self.assertEqual(unpack_le(ini[256:296],[4,4,8,8,8,8]),[0xf102,0,0,0,base+400,8])
+        self.assertEqual(unpack_le(mem[256:296],[4,4,8,8,8,8]),[0xf102,0,1,0,base+400,8])
+        self.assertEqual(mem[128:192],bytes.fromhex("01000000000000000400000000000000"+"00"*48))
+        self.assertEqual(mem[320:384],bytes.fromhex("000000000000000004000000000000000400000000000000"+"00"*40))
+        self.assertEqual(mem[400:408],bytes.fromhex("414f5409cccccccc"))
+        self.assertEqual(regs[2:6],[0,0,base+256,base+320])
+        self.assertEqual(regs[8],1)
+        self.assertEqual(regs[10],0xcccccccc09544f41)
+        self.assertEqual(f["expected"]["steps"],9)
+
+        for n,status,service_status in (
+                ("A61_hle_missing_blob",9,7),("A61_hle_host_only_clock",6,0),
+                ("A62_hle_request_oob",2,0),("A62_hle_reply_oob",3,0),
+                ("A63_gif_truncated_later_tag",13,0)):
+            f=c[n]
+            regs,mem=derive(f)
+            self.assertEqual(regs[2:4],[status,service_status])
+            self.assertEqual(mem,bytes.fromhex(f["data_hex"]).ljust(DATA_SIZE,b"\0"))
+            self.assertEqual(f["expected"]["status"],"ok")
+            self.assertEqual(f["expected"]["steps"],3)
+        self.assertEqual(derive(c["A62_hle_request_oob"])[0][4:6],
+                         [base+4096-39,MASK])
+        self.assertEqual(derive(c["A62_hle_reply_oob"])[0][4:6],
+                         [base,base+4096-63])
+
+        f=c["A63_gif_mixed_packet"]
+        regs,mem=derive(f)
+        self.assertEqual(regs[2:6],[0,3,base+3,80])
+        # First tag (NREG=2, PACKED, NLOOP=1), second (NREG=1, REGLIST,
+        # NLOOP=1, EOP), the third tag is not needed. Count is 2+1, not 4
+        # (unused REGLIST padding is never a register).
+        t0,desc0=unpack_le(mem[3:19],[8,8])
+        t1,desc1=unpack_le(mem[51:67],[8,8])
+        self.assertEqual((t0&0x7fff,(t0>>15)&1,(t0>>58)&3,t0>>60,desc0),(1,0,0,2,0x1e))
+        self.assertEqual((t1&0x7fff,(t1>>15)&1,(t1>>58)&3,t1>>60,desc1),(1,1,1,1,5))
+        self.assertEqual(mem[83],0x55)
+        self.assertEqual(mem,bytes.fromhex(f["data_hex"]).ljust(DATA_SIZE,b"\0"))
+
+        f=c["A63_gif_truncated_later_tag"]
+        mem=bytes.fromhex(f["data_hex"])
+        self.assertEqual(int.from_bytes(mem[:8],"little")&0x7fff,1)
+        self.assertEqual(int.from_bytes(mem[32:40],"little")&0x7fff,2)
+        self.assertEqual(len(mem)-48,16) # only one of two claimed qwords available
+
+        f=c["A63_gif_span_bounds"]
+        regs,mem=derive(f)
+        self.assertEqual([integer(x) for x in f["words"]],
+                         [gif,0x0040402d,0x0060482d,0x66041000,0x64050000,gif,0x03e00008,0])
+        self.assertEqual(integer(f["initial_regs"]["5"]),MASK)
+        self.assertEqual(regs[8:10],[0x100,0]) # first result preserved through ordinary guest code
+        self.assertEqual(regs[2:6],[3,0,base+4096,0]) # second result reaches parser as empty_input
+        self.assertEqual(mem[:4],bytes.fromhex("10a53040"))
+        self.assertEqual(f["expected"]["steps"],8)
+
+        for n,branch,marker in (("A64_hle_in_delay_slot",0x10000002,hle),
+                                ("A64_gif_in_annulled_slot",0x51000002,gif)):
+            f=c[n]
+            self.assertEqual([integer(x) for x in f["words"]],
+                             [0x64020007,branch,marker,0,0x03e00008,0])
+            self.assertEqual(f["expected"]["fault"],"HARNESS_IN_DELAY_SLOT")
+            self.assertEqual(f["expected"]["fault_pc"],0x100008)
+            self.assertEqual(f["expected"]["steps"],0)
+            self.assertEqual(derive(f)[0][2:4],[sentinel2,sentinel3])
+            self.assertEqual(derive(f)[0][8],1) # BEQL r8,r0 false, still static rejection
+
+    def test_w9_checker_rejects_bridge_mutations(self):
+        # Deliberate mocked report perturbations, not native execution.
+        rows=self.oracle_rows()
+        lookup={r["id"]:r for r in rows}
+        self.assertEqual(verify_result({"fixtures":rows}),FIXTURE_COUNT)
+        for ident,reg,value in (
+                ("A60_hle_opt_in_required",2,7),
+                ("A60_gif_opt_in_required",3,0),
+                ("A61_hle_clock_alias",2,2),
+                ("A61_hle_open_read_roundtrip",8,0),
+                ("A61_hle_open_read_roundtrip",10,0x09544f41),
+                ("A61_hle_missing_blob",3,0),
+                ("A61_hle_host_only_clock",2,0),
+                ("A62_hle_request_oob",2,3),
+                ("A62_hle_reply_oob",2,0),
+                ("A63_gif_mixed_packet",3,4),
+                ("A63_gif_truncated_later_tag",3,1),
+                ("A63_gif_span_bounds",8,0),
+                ("A63_gif_span_bounds",2,0x100),
+                ("A64_hle_in_delay_slot",2,7),
+                ("A64_gif_in_annulled_slot",3,0)):
+            with self.subTest(ident=ident,reg=reg):
+                row=lookup[ident]
+                orig=row["regs"][reg]
+                row["regs"][reg]=f"{value:016x}"
+                self.assertNotEqual(row["regs"][reg],orig)
+                try:
+                    with self.assertRaises(AssertionError):
+                        verify_result({"fixtures":rows})
+                finally:
+                    row["regs"][reg]=orig
+        for ident,field,value in (
+                ("A60_hle_opt_in_required","fault","HARNESS_IN_DELAY_SLOT"),
+                ("A61_hle_open_read_roundtrip","steps",8),
+                ("A61_hle_host_only_clock","status","fault"),
+                ("A64_hle_in_delay_slot","fault_pc",0x100004),
+                ("A64_gif_in_annulled_slot","steps",4),
+                ("A64_gif_in_annulled_slot","status","ok")):
+            with self.subTest(ident=ident,field=field):
+                row=lookup[ident]
+                orig=row[field]
+                row[field]=value
+                try:
+                    with self.assertRaises(AssertionError):
+                        verify_result({"fixtures":rows})
+                finally:
+                    row[field]=orig
+        # Touch bytes in expected replies, transferred payload, intact tails,
+        # failed calls, GIF packet input, and rejected/annulled fixture state.
+        for ident,offset in (
+                ("A61_hle_clock_alias",13),("A61_hle_clock_alias",12),
+                ("A61_hle_open_read_roundtrip",128),("A61_hle_open_read_roundtrip",264),
+                ("A61_hle_open_read_roundtrip",336),("A61_hle_open_read_roundtrip",400),
+                ("A61_hle_open_read_roundtrip",404),("A61_hle_missing_blob",96),
+                ("A61_hle_host_only_clock",96),("A62_hle_reply_oob",4095),
+                ("A63_gif_mixed_packet",19),("A63_gif_truncated_later_tag",48),
+                ("A63_gif_span_bounds",4095),("A64_gif_in_annulled_slot",96)):
+            with self.subTest(ident=ident,offset=offset):
+                row=lookup[ident]
+                orig=row["memory_hex"]
+                corrupted=bytearray.fromhex(orig)
+                corrupted[offset]^=0xff
+                row["memory_hex"]=corrupted.hex()
+                try:
+                    with self.assertRaises(AssertionError):
+                        verify_result({"fixtures":rows})
+                finally:
+                    row["memory_hex"]=orig
+        self.assertEqual(verify_result({"fixtures":rows}),FIXTURE_COUNT)
 
     @staticmethod
     def oracle_rows():

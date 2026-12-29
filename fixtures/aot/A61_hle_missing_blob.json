@@ -1,0 +1,29 @@
+{
+  "id": "A61_hle_missing_blob",
+  "provenance": "Authored synthetic fixture; no game content",
+  "bridge_mode": "synthetic-host-services-v1",
+  "words": [
+    "0x03fffe0d",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "2": "0x1122334455667788",
+    "3": "0x8877665544332211",
+    "4": "0x0000000000200000",
+    "5": "0x0000000000200060",
+    "16": "0x0000000000200000"
+  },
+  "data_hex": "01f10000000000000000000000000000000000000000000030002000000000000b00000000000000cccccccccccccccc6d697373696e672e62696ecccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "2": "0x0000000000000009",
+      "3": "0x0000000000000007"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 3
+  }
+}

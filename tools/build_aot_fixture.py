@@ -13,6 +13,17 @@ DATA = 0x00200000
 SIZE = 4096
 RETURN = 0x00300000
 SCHEMA = "synthetic-aot-v1"
+BRIDGE_MODE = "synthetic-host-services-v1"
+
+# The optional mode is a fixture-only harness contract, never PS2 BREAK
+# semantics, BIOS service numbers, or an opt-in inferred from the ELF words.
+def bridge_mode(obj):
+    if "bridge_mode" not in obj: return None
+    value = obj["bridge_mode"]
+    if type(value) is not str or value != BRIDGE_MODE:
+        raise ValueError("invalid synthetic bridge_mode")
+    return value
+
 MAX_WORDS = 16384
 # Shared builder/translator count budget. Even 192 maximum-width fixture
 # result rows fit under the existing 2 MiB Android/device report cap.
@@ -111,6 +122,9 @@ def main():
     for src in inputs:
         raw=bounded_read(src, MAX_JSON)
         obj=strict_json(raw)
+        if type(obj) is not dict or not {"id","words"}<=obj.keys() or set(obj)-{"id","words","data_hex","initial_regs","provenance","expected","bridge_mode"}:
+            raise ValueError("invalid synthetic fixture fields")
+        mode=bridge_mode(obj)
         ident=obj["id"]
         if not valid_ident(ident) or ident.casefold() in seen or ident != src.stem:
             raise ValueError("invalid or duplicate fixture id")
@@ -136,7 +150,9 @@ def main():
         # Validate all fixtures before publishing any new ELF.
         plain(a.out/name)
         pending.append((a.out/name,elf))
-        entries.append({"id":ident,"elf":name,"elf_sha256":sha(elf),"source_sha256":sha(raw),"initial_regs":[f"{n:016x}" for n in regs]})
+        entry={"id":ident,"elf":name,"elf_sha256":sha(elf),"source_sha256":sha(raw),"initial_regs":[f"{n:016x}" for n in regs]}
+        if mode is not None: entry["bridge_mode"]=mode
+        entries.append(entry)
     if not entries:
         raise ValueError("no synthetic fixture JSON files")
     manifest={"schema":SCHEMA,"fixture_count":len(entries),"fixtures":entries}

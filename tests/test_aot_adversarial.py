@@ -153,6 +153,124 @@ class Adversarial(unittest.TestCase):
         c,m=aot.emit("bad",0,[word,word,0],regs,data)
         self.assertEqual((m["fault"],m["fault_pc"]),("CONTROL_IN_DELAY_SLOT",build.TEXT+4))
 
+    def test_bridge_exact_words_opt_in_and_ticks(self):
+        mode=build.BRIDGE_MODE
+        self.assertEqual(mode,"synthetic-host-services-v1")
+        regs=[0]*32;regs[31]=build.RETURN;data=bytes(4096)
+        words=(0x03fffe0d,0x03fffe4d)
+        names=("HARNESS_HLE","HARNESS_GIF")
+        calls=("s.harness_hle();","s.harness_gif();")
+        for word,name,call in zip(words,names,calls):
+            with self.subTest(word=word):
+                # The unmodified MIPS BREAK semantics are NOT modeled.
+                with self.assertRaises(aot.Reject) as caught:
+                    aot.dec(word,build.TEXT)
+                self.assertEqual(caught.exception.reason,"UNSUPPORTED_SPECIAL")
+                self.assertEqual(aot.dec(word,build.TEXT,mode),
+                                 (name,call+"if(s.faulted)goto fault;"))
+                code,report=aot.emit("disabled",0,[word,0x03e00008,0],regs,data)
+                self.assertEqual((report["status"],report["fault"],report["fault_pc"]),
+                                 ("rejected","UNSUPPORTED_SPECIAL",build.TEXT))
+                self.assertNotIn("s.enable_bridge()",code)
+                self.assertNotIn(call,code)
+                code,report=aot.emit("enabled",0,[word,word,0x03e00008,0],regs,data,mode)
+                self.assertEqual(report["status"],"translated")
+                self.assertEqual(code.count("s.enable_bridge()"),1)
+                self.assertEqual(code.count(call),2)
+                for pc in (build.TEXT,build.TEXT+4):
+                    self.assertIn(f"L_{pc:08x}: if(!s.tick({pc}u))goto fault; // {name}\n"
+                                  +call+"if(s.faulted)goto fault;",code)
+                self.assertLess(code.index("s.enable_bridge()"),code.index("s.tick("))
+        for word in (0x0000000d,0x0000000c,0x03fffdcd,0x03fffe8d):
+            with self.assertRaises(aot.Reject) as caught:
+                aot.dec(word,build.TEXT,mode)
+            self.assertEqual(caught.exception.reason,"UNSUPPORTED_SPECIAL")
+        for malformed in ("",True,{},["synthetic-host-services-v1"],"synthetic-host-services-v1 "):
+            with self.subTest(mode=malformed),self.assertRaises(ValueError):
+                aot.dec(words[0],build.TEXT,malformed)
+        # Enabled mode without a harness opcode still uses explicit mode,
+        # whereas a completely legacy fixture never constructs the runtime.
+        code,_=aot.emit("plain",0,[0x03e00008,0],regs,data)
+        self.assertNotIn("s.enable_bridge()",code)
+
+    def test_bridge_forbids_delay_context_even_annulled(self):
+        mode=build.BRIDGE_MODE
+        regs=[0]*32;data=bytes(4096)
+        # J, JAL, JR, JALR, BEQ, and a guaranteed untaken BNEL r0,r0.
+        controls=(0x08040002,0x0c040002,0x03e00008,0x0100f809,
+                  self.branch_word(4,0,0,1),self.branch_word(0x15,0,0,1))
+        for control in controls:
+            for word in (0x03fffe0d,0x03fffe4d):
+                with self.subTest(control=control,word=word):
+                    code,report=aot.emit("delay",0,[control,word,0],regs,data,mode)
+                    self.assertEqual((report["status"],report["fault"],report["fault_pc"]),
+                                     ("rejected","HARNESS_IN_DELAY_SLOT",build.TEXT+4))
+                    self.assertNotIn("s.enable_bridge()",code)
+                    self.assertNotIn("s.tick(",code)
+                    code,report=aot.emit("legacy",0,[control,word,0],regs,data)
+                    self.assertEqual((report["status"],report["fault"],report["fault_pc"]),
+                                     ("rejected","UNSUPPORTED_SPECIAL",build.TEXT+4))
+        # Non-harness static branch checks keep their existing reason.
+        code,report=aot.emit("bad",0,[0x08040002,0x03e00008,0],regs,data,mode)
+        self.assertEqual((report["status"],report["fault"]),("rejected","CONTROL_IN_DELAY_SLOT"))
+
+    def test_bridge_strict_fixture_manifest_and_stale_outputs(self):
+        with tempfile.TemporaryDirectory(prefix="w9-bridge-") as tmp:
+            tmp=Path(tmp);src=tmp/"fixtures";src.mkdir();out=tmp/"generated"
+            fixture=src/"t.json"
+            source={"id":"t","words":["03fffe0d","03e00008","00000000"]}
+            def run(script,*args):
+                return subprocess.run([sys.executable,"-B",str(ROOT/"tools"/script),*map(str,args)],
+                                      capture_output=True,text=True,timeout=120)
+            def build_fixture(f):
+                fixture.write_text(json.dumps(f),encoding="utf-8")
+                return run("build_aot_fixture.py","--fixtures",src,"--out",out)
+            mp=out/"fixture_manifest.json";rp=out/"translation_manifest.json";cpp=out/"aot_suite.cpp"
+            def translate():
+                return run("aot_translate.py","--input-dir",out,"--out",out)
+            built=build_fixture(source)
+            self.assertEqual(built.returncode,0,built.stderr)
+            self.assertNotIn("bridge_mode",json.loads(mp.read_text())["fixtures"][0])
+            translated=translate()
+            self.assertEqual(translated.returncode,0,translated.stderr)
+            legacy=json.loads(rp.read_text())["fixtures"][0]
+            self.assertEqual((legacy["status"],legacy["fault"]),("rejected","UNSUPPORTED_SPECIAL"))
+            self.assertNotIn("bridge_mode",legacy)
+            self.assertEqual(build_fixture({**source,"bridge_mode":build.BRIDGE_MODE}).returncode,0)
+            valid_manifest=json.loads(mp.read_text())
+            self.assertEqual(valid_manifest["fixtures"][0]["bridge_mode"],build.BRIDGE_MODE)
+            translated=translate()
+            self.assertEqual(translated.returncode,0,translated.stderr)
+            report=json.loads(rp.read_text())["fixtures"][0]
+            self.assertEqual((report["status"],report["bridge_mode"]),("translated",build.BRIDGE_MODE))
+            self.assertEqual(report["instructions"][0]["op"],"HARNESS_HLE")
+            # Tampered manifests must not leave previous generated outputs.
+            for entry_patch,top_patch in [
+                ({"bridge_mode":None},{}),({"bridge_mode":True},{}),
+                ({"bridge_mode":"wrong"},{}),({"bridge_mode":[build.BRIDGE_MODE]},{}),
+                ({"bridge_modes":build.BRIDGE_MODE},{}),({"source_sha256":"bad"},{}),
+                ({},{"bridge_mode":build.BRIDGE_MODE})]:
+                mp.write_text(json.dumps(valid_manifest),encoding="utf-8")
+                self.assertEqual(translate().returncode,0)
+                mutated={**valid_manifest,**top_patch,"fixtures":[{**valid_manifest["fixtures"][0],**entry_patch}]}
+                mp.write_text(json.dumps(mutated),encoding="utf-8")
+                failed=translate()
+                self.assertNotEqual(failed.returncode,0)
+                self.assertFalse(rp.exists())
+                self.assertFalse(cpp.exists())
+            # Invalid authored modes are rejected *before* publishing a
+            # manifest (including explicit null and misspelled keys).
+            for patch in ({"bridge_mode":None},{"bridge_mode":False},{"bridge_mode":""},
+                          {"bridge_mode":"wrong"},{"bridge_mode":[build.BRIDGE_MODE]},
+                          {"bridge_modes":build.BRIDGE_MODE}):
+                self.assertEqual(build_fixture({**source,"bridge_mode":build.BRIDGE_MODE}).returncode,0)
+                self.assertEqual(translate().returncode,0)
+                bad=build_fixture({**source,**patch})
+                self.assertNotEqual(bad.returncode,0)
+                self.assertFalse(mp.exists())
+                self.assertFalse(rp.exists())
+                self.assertFalse(cpp.exists())
+
     def test_shared_indirect_dispatch_and_pre_delay(self):
         # Three JR sites in one function, a direct backward branch and a delay that changes rs.
         words=[0x03e00008,0x241f0000,0x03e00008,0,0x03e00008,0,0x1000fff9,0]

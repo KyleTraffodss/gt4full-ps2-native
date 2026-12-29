@@ -1,0 +1,34 @@
+{
+  "id": "A61_hle_clock_alias",
+  "provenance": "Authored synthetic fixture; no game content",
+  "bridge_mode": "synthetic-host-services-v1",
+  "words": [
+    "0x03fffe0d",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "2": "0x1122334455667788",
+    "3": "0x8877665544332211",
+    "4": "0x000000000020000d",
+    "5": "0x000000000020000d",
+    "16": "0x0000000000200000"
+  },
+  "data_hex": "cccccccccccccccccccccccccc10f10000000000000000000000000000000000000000000000000000000000000000000000000000cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "2": "0x0000000000000000",
+      "3": "0x0000000000000000"
+    },
+    "memory_patches": [
+      {
+        "offset": 13,
+        "hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      }
+    ],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 3
+  }
+}

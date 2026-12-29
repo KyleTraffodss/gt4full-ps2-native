@@ -5,7 +5,7 @@ import json
 import re
 import struct
 from pathlib import Path
-from build_aot_fixture import strict_json, bounded_read, plain, invalidate, atomic_write, json_bytes, MAX_FIXTURES, MAX_JSON, MAX_TOTAL_WORDS, valid_ident
+from build_aot_fixture import strict_json, bounded_read, plain, invalidate, atomic_write, json_bytes, MAX_FIXTURES, MAX_JSON, MAX_TOTAL_WORDS, valid_ident, BRIDGE_MODE, bridge_mode
 
 TEXT=0x00100000
 DATA=0x00200000
@@ -33,7 +33,17 @@ class Reject(Exception):
         self.pc=pc;self.word=word;self.reason=reason
         super().__init__(f"{reason} pc={pc:08x} word={word:08x}")
 
-def dec(word,pc):
+# Two exact synthetic harness BREAK words, recognized ONLY by explicit
+# fixture mode. Every other BREAK and syscall remains unsupported.
+HARNESS_WORDS={0x03fffe0d:("HARNESS_HLE","s.harness_hle();if(s.faulted)goto fault;"),
+               0x03fffe4d:("HARNESS_GIF","s.harness_gif();if(s.faulted)goto fault;")}
+HARNESS_OPS={name for name,_ in HARNESS_WORDS.values()}
+
+def dec(word,pc,mode=None):
+    if mode is not None and (type(mode) is not str or mode!=BRIDGE_MODE):
+        raise ValueError("invalid synthetic bridge_mode")
+    if mode==BRIDGE_MODE and word in HARNESS_WORDS:
+        return HARNESS_WORDS[word]
     op=word>>26; rs=(word>>21)&31; rt=(word>>16)&31; rd=(word>>11)&31; sh=(word>>6)&31; fn=word&63
     imm=word&65535; si=imm if imm<32768 else imm-65536
     get=lambda n:f"s.get({n})"
@@ -148,7 +158,9 @@ def predicate(name,rs,rt):
         "BLTZ":f"slt({a},0ULL)", "BGEZ":f"!slt({a},0ULL)",
     }[name]
 
-def emit(id,idx,words,regs,data):
+def emit(id,idx,words,regs,data,mode=None):
+    if mode is not None and (type(mode) is not str or mode!=BRIDGE_MODE):
+        raise ValueError("invalid synthetic bridge_mode")
     end=TEXT+4*len(words)
     target=lambda pc: TEXT<=pc<end and pc%4==0
     label=lambda pc:f"L_{pc:08x}"
@@ -157,15 +169,21 @@ def emit(id,idx,words,regs,data):
     setup=[f"State s;"]+[f"s.set({i},0x{v:016x}ULL);" for i,v in enumerate(regs) if v]
     setup += [f"s.mem[{i}]={v};" for i,v in enumerate(data) if v]
     try:
-        decoded=[dec(w,TEXT+4*i) for i,w in enumerate(words)]
+        decoded=[dec(w,TEXT+4*i,mode) for i,w in enumerate(words)]
         for i,(name,arg) in enumerate(decoded):
             pc=TEXT+4*i
             if name in CONTROL:
                 if i+1==len(words):raise Reject(pc,words[i],"MISSING_DELAY_SLOT")
                 if decoded[i+1][0] in CONTROL:raise Reject(pc+4,words[i+1],"CONTROL_IN_DELAY_SLOT")
+                if decoded[i+1][0] in HARNESS_OPS:raise Reject(pc+4,words[i+1],"HARNESS_IN_DELAY_SLOT")
                 dest=arg[2] if name in BRANCH else arg if name in {"J","JAL"} else None
                 if dest is not None and not target(dest):raise Reject(pc,words[i],"STATIC_TARGET_UNMAPPED")
-        lines=[f"std::string run_{idx}(){{"]+setup+["u64 indirect=0; u32 indirect_pc=0; bool taken=false;",f"goto {label(TEXT)};"]
+        lines=[f"std::string run_{idx}(){{"]+setup
+        # Do not initialize services on the static rejection path or any
+        # legacy fixture. Mount exactly once before an enabled fixture runs.
+        if mode==BRIDGE_MODE:
+            lines.append(f'if(!s.enable_bridge())return record("{id}",s,"fault");')
+        lines+=["u64 indirect=0; u32 indirect_pc=0; bool taken=false;",f"goto {label(TEXT)};"]
         def jump(pc):
             return f"goto {label(pc)};" if target(pc) else f's.fail("FALLTHROUGH_UNMAPPED",{pc}u);goto fault;'
         for i,(name,arg) in enumerate(decoded):
@@ -213,11 +231,18 @@ def main():
     plain(a.out).mkdir(exist_ok=True,parents=True)
     for name in ("translation_manifest.json","aot_suite.cpp"): invalidate(a.out/name)
     raw=bounded_read(a.input_dir/"fixture_manifest.json",MAX_JSON);m=strict_json(raw)
-    if m.get("schema")!=SCHEMA or type(m.get("fixture_count")) is not int or not isinstance(m["fixtures"],list) or m["fixture_count"]!=len(m["fixtures"]) or not 0<len(m["fixtures"])<=MAX_FIXTURES:raise ValueError("bad fixture manifest")
+    if type(m) is not dict or set(m)!={"schema","fixture_count","fixtures"} or m["schema"]!=SCHEMA or type(m["fixture_count"]) is not int or type(m["fixtures"]) is not list or m["fixture_count"]!=len(m["fixtures"]) or not 0<len(m["fixtures"])<=MAX_FIXTURES:raise ValueError("bad fixture manifest")
     preamble_raw=(ROOT/"runtime/aot/runtime_preamble.inc").read_bytes()
     preamble=preamble_raw.decode("utf-8")
     source=[preamble]; report=[]; ids=set(); total_words=0
+    required={"id","elf","elf_sha256","source_sha256","initial_regs"}
     for i,f in enumerate(m["fixtures"]):
+        if type(f) is not dict or not required<=f.keys() or set(f)-(required|{"bridge_mode"}):
+            raise ValueError("bad fixture manifest entry")
+        mode=bridge_mode(f)
+        if any(type(f[key]) is not str or not re.fullmatch(r"[a-f0-9]{64}",f[key])
+               for key in ("elf_sha256","source_sha256")):
+            raise ValueError("invalid manifest digest")
         ident=f["id"]
         if not valid_ident(ident) or ident.casefold() in ids or f["elf"]!=ident+".elf":raise ValueError("invalid fixture ID/path")
         ids.add(ident.casefold())
@@ -226,10 +251,11 @@ def main():
         words,data=parse_elf(rawelf)
         total_words+=len(words)
         if total_words>MAX_TOTAL_WORDS: raise ValueError('total instruction budget exceeded')
-        if len(f["initial_regs"])!=32 or not all(re.fullmatch(r"[a-f0-9]{16}",v) for v in f["initial_regs"]):raise ValueError("invalid init regs")
+        if type(f["initial_regs"]) is not list or len(f["initial_regs"])!=32 or not all(type(v) is str and re.fullmatch(r"[a-f0-9]{16}",v) for v in f["initial_regs"]):raise ValueError("invalid init regs")
         regs=[int(v,16) for v in f["initial_regs"]]
         if regs[0]:raise ValueError("nonzero r0")
-        cpp,entry=emit(ident,i,words,regs,data)
+        cpp,entry=emit(ident,i,words,regs,data,mode)
+        if mode is not None: entry["bridge_mode"]=mode
         source.append(cpp);report.append({**entry,"elf_sha256":f["elf_sha256"]})
     source+=["} // namespace", 'extern "C" const char* ps2_aot_run_suite(){', 'static const std::string out=[](){std::string j="{\\"fixtures\\":[";']
     for i in range(len(report)):source.append(('j+=",";' if i else "")+f"j+=run_{i}();")

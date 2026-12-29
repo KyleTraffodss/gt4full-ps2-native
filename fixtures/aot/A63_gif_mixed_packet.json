@@ -1,0 +1,29 @@
+{
+  "id": "A63_gif_mixed_packet",
+  "provenance": "Authored synthetic fixture; no game content",
+  "bridge_mode": "synthetic-host-services-v1",
+  "words": [
+    "0x03fffe4d",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "2": "0x1122334455667788",
+    "3": "0x8877665544332211",
+    "4": "0x0000000000200003",
+    "5": "0x0000000000000050",
+    "16": "0x0000000000200000"
+  },
+  "data_hex": "10a53001000000000000201e00000000000000f0debc9a78563412010000000000000008070605040302011100ffeeddccbbaa0180000000000014050000000000000080706050403020103412efbefecaadde55",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "2": "0x0000000000000000",
+      "3": "0x0000000000000003"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 3
+  }
+}

@@ -6,6 +6,9 @@
 #include <string>
 #include <stdexcept>
 #include <mutex>
+#include <optional>
+#include "hle/guest_bridge.hpp"
+#include "graphics/gif_packet.hpp"
 namespace {
 using u64=std::uint64_t; using u32=std::uint32_t;
 constexpr u64 DATA=0x00200000ULL, RET=0x00300000ULL;
@@ -18,9 +21,44 @@ struct State {
   u64 hi=0,lo=0;
   unsigned steps=0; u32 pc=0; bool faulted=false;
   std::string fault;
+  // Explicit fixture-only harness. Legacy State objects do not mount or
+  // construct a service Runtime. Each enabled run owns its own fresh Runtime.
+  std::optional<compat::synthetic_hle::Runtime> bridge_runtime;
   u64 get(unsigned i) const { return i ? r[i] : 0; }
   void set(unsigned i,u64 v){ if(i)r[i]=v; }
   void fail(const char* msg,u32 where){faulted=true;fault=msg;pc=where;}
+  bool enable_bridge(){
+    namespace hle=compat::synthetic_hle;
+    bridge_runtime.emplace();
+    const std::uint8_t bytes[]={0x41,0x4f,0x54,0x09};
+    const hle::BlobSpec blob={"fixture.bin",bytes,sizeof bytes};
+    if(bridge_runtime->mount(&blob,1)!=hle::Status::ok){
+      fail("HARNESS_MOUNT_FAILED",0x00100000u);return false;
+    }
+    return true;
+  }
+  void harness_hle(){
+    namespace hle=compat::synthetic_hle;
+    if(!bridge_runtime){fail("HARNESS_NOT_ENABLED",pc);return;}
+    const auto result=hle::invoke_guest(*bridge_runtime,{mem.data(),mem.size(),DATA},get(4),get(5));
+    set(2,static_cast<u32>(result.code));
+    set(3,static_cast<u32>(result.service_status));
+  }
+  void harness_gif(){
+    if(!bridge_runtime){fail("HARNESS_NOT_ENABLED",pc);return;}
+    // A byte span has no scalar alignment requirement. Subtraction and size
+    // checks precede pointer formation (including unsigned 64-bit wrap).
+    // An empty span at the mapped endpoint is legal and the parser returns
+    // its own empty_input status; an unmapped span never reaches the parser.
+    const u64 address=get(4),length=get(5);
+    if(address<DATA||length>SIZE||address-DATA>SIZE-length){
+      set(2,0x100u);set(3,0);return;
+    }
+    const auto result=compat::gif::parse_packet(mem.data()+static_cast<std::size_t>(address-DATA),
+                                                static_cast<std::size_t>(length));
+    set(2,static_cast<u32>(result.status));
+    set(3,result.status==compat::gif::Status::ok?result.records.size():0u);
+  }
   // EE word products consume the low 32 bits. The unsigned modular
   // product of sign-extended operands equals the signed 64-bit bit
   // pattern; it cannot trigger host signed overflow. Both result words,

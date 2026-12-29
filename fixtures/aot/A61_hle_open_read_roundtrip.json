@@ -1,0 +1,56 @@
+{
+  "id": "A61_hle_open_read_roundtrip",
+  "provenance": "Authored synthetic fixture; no game content",
+  "bridge_mode": "synthetic-host-services-v1",
+  "words": [
+    "0x03fffe0d",
+    "0xde080080",
+    "0xfe080108",
+    "0x66040100",
+    "0x66050140",
+    "0x03fffe0d",
+    "0xde0a0190",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "2": "0x1122334455667788",
+    "3": "0x8877665544332211",
+    "4": "0x0000000000200000",
+    "5": "0x0000000000200080",
+    "16": "0x0000000000200000"
+  },
+  "data_hex": "01f10000000000000000000000000000000000000000000040002000000000000b00000000000000cccccccccccccccccccccccccccccccccccccccccccccccc666978747572652e62696ecccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc02f10000000000000000000000000000000000000000000090012000000000000800000000000000cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "2": "0x0000000000000000",
+      "3": "0x0000000000000000",
+      "4": "0x0000000000200100",
+      "5": "0x0000000000200140",
+      "8": "0x0000000000000001",
+      "10": "0xcccccccc09544f41"
+    },
+    "memory_patches": [
+      {
+        "offset": 128,
+        "hex": "01000000000000000400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      {
+        "offset": 264,
+        "hex": "0100000000000000"
+      },
+      {
+        "offset": 320,
+        "hex": "00000000000000000400000000000000040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      {
+        "offset": 400,
+        "hex": "414f5409"
+      }
+    ],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 9
+  }
+}

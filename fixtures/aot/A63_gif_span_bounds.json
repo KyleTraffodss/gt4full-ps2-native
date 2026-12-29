@@ -1,0 +1,38 @@
+{
+  "id": "A63_gif_span_bounds",
+  "provenance": "Authored synthetic fixture; no game content",
+  "bridge_mode": "synthetic-host-services-v1",
+  "words": [
+    "0x03fffe4d",
+    "0x0040402d",
+    "0x0060482d",
+    "0x66041000",
+    "0x64050000",
+    "0x03fffe4d",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "2": "0x1122334455667788",
+    "3": "0x8877665544332211",
+    "4": "0x0000000000200001",
+    "5": "0xffffffffffffffff",
+    "16": "0x0000000000200000"
+  },
+  "data_hex": "10a53040",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "2": "0x0000000000000003",
+      "3": "0x0000000000000000",
+      "4": "0x0000000000201000",
+      "5": "0x0000000000000000",
+      "8": "0x0000000000000100",
+      "9": "0x0000000000000000"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 8
+  }
+}

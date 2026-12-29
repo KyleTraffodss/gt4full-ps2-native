@@ -51,3 +51,14 @@ at runtime. No hybrid UDF reader, retail boot chain, EE kernel, general
 memory map or full device scheduler is implied. The next useful gate is
 support for variable load layouts and multiple disjoint segments with
 permissions, followed by calls across separately compiled functions.
+
+## Physical acceptance
+
+Use the W12 battery and thermal gates before installation and each test.
+Verify the installed APK SHA-256 against CHECKPOINT.md. On the CPU page
+select Boot synthetic disc. Check that the new receipt differs from any
+previous run, index is zero, total is one, byte count matches and SHA-256
+of boot-results.json equals both the receipt and the pinned standalone
+host report. Compare all three fresh CPU partitions with the pinned host
+and verify all 196 states. Repeat the standalone action after restarting
+the application. Keep receipts, device logs and any identifiers private.

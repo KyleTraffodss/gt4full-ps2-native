@@ -211,3 +211,28 @@ The desktop --boot command and Android CPU action share the same generated
 program. The dedicated C++ parser test passed 126 checks, exit 0.
 See docs/W13_BOOT.md. Retail startup and external image loading remain
 unverified and outside this synthetic path.
+
+### W13 verification (source ce9c0b3c8fac7d7ab9ddee11c940c1e42fced2c0)
+
+- Python regression exit 0, 174 PASS, 2 Windows symlink privilege skips.
+  Host archive 214/214 pinned blobs. Windows x86_64 build and oracle
+  exit 0, 196/196 states (148 translated, 105 OK, 43 intentional runtime
+  faults, 48 explicit rejects). All 195 W12 rows remained byte-identical.
+  Third partition 35653 bytes, SHA-256
+  9f460dfc23574240cb846a3f133f08d8340a657b91d170377f5a2ed3404a14b9.
+  25 frames, 16000 oracle pixels passed. Native disc test 126 checks passed
+  again on the committed build output.
+- Two standalone boot invocations gave identical 8919-byte reports matching
+  the oracle-verified A67 state, SHA-256
+  ccf4838ab5a143be8aa51217ce82e157fb78e96845cdc7ae0c21b78ae5276eea.
+  Entry 0x00120008, 16 steps, return 42 and stack pointer 0x00201000.
+- Android debug 0.13.0 build exit 0, apksigner v3 and structural checks PASS,
+  arm64-v8a ELF64 machine 183, native loader and JNI boot symbols confirmed.
+  Rehashed 236 tracked Android inputs. 196 ELF files and the generated disc
+  matched the host bytes. Generated C++ matched after CRLF normalization.
+  APK SHA-256 567b8ccc3df0f6214b656e97970a0dd7dad301289d75546b75268e6a64ffa124.
+  Library SHA-256 bd750a763f5f76c2679c44a43d0ee4996ff633bc14182d872b4f142ab2794cd3.
+- Device QA BLOCKED. Repeated ADB inventory returned zero transports.
+  Driver exit 1 before battery measurement, transfer, install or launch.
+  W12 remains the last physical evidence. No retail image access, game boot
+  or gameplay performance result.

@@ -126,7 +126,7 @@ def main():
     for src in inputs:
         raw=bounded_read(src, MAX_JSON)
         obj=strict_json(raw)
-        if type(obj) is not dict or not {"id","words"}<=obj.keys() or set(obj)-{"id","words","data_hex","initial_regs","provenance","expected","bridge_mode","boot_profile"}:
+        if type(obj) is not dict or not {"id","words"}<=obj.keys() or set(obj)-{"id","words","data_hex","initial_regs","provenance","expected","bridge_mode","boot_profile","layout"}:
             raise ValueError("invalid synthetic fixture fields")
         mode=bridge_mode(obj)
         ident=obj["id"]
@@ -152,15 +152,19 @@ def main():
         boot=synthetic_boot.enabled(obj)
         if boot and obj.get("initial_regs",{}):
             raise ValueError("boot profile initializes its own registers")
-        elf=synthetic_boot.executable(words,data) if boot else make_elf(words,data)
+        if obj.get("boot_profile")==synthetic_boot.MAPPED:
+            elf=synthetic_boot.mapped_executable(words,data,obj.get("layout"))
+        else:
+            if "layout" in obj: raise ValueError("unexpected boot layout")
+            elf=synthetic_boot.executable(words,data) if boot else make_elf(words,data)
         name=ident+".elf"
         # Validate all fixtures before publishing any new ELF.
         plain(a.out/name)
         pending.append((a.out/name,elf))
         entry={"id":ident,"elf":name,"elf_sha256":sha(elf),"source_sha256":sha(raw),"initial_regs":[f"{n:016x}" for n in regs]}
         if boot:
-            entry["boot_profile"]=synthetic_boot.PROFILE
-            disc=synthetic_boot.image(elf)
+            entry["boot_profile"]=obj["boot_profile"]
+            disc=synthetic_boot.image(elf,obj["boot_profile"])
             entry["disc_sha256"]=sha(disc)
             pending.append((plain(a.out/(ident+".disc-fixture")),disc))
         if mode is not None: entry["bridge_mode"]=mode

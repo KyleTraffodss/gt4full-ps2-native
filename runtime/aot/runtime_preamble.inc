@@ -24,6 +24,7 @@ struct FrameIO {
   bool complete=false;
 };
 struct State {
+  compat::boot::Mapping mapping{};
   FrameIO* output=nullptr;
   bool inject_axis(){
     namespace hle=compat::synthetic_hle;
@@ -149,11 +150,36 @@ struct State {
   bool valid(u64 addr,unsigned n){
     if(n!=1&&n!=2&&n!=4&&n!=8){fail("INVALID_ACCESS_WIDTH",pc);return false;}
     if(addr&(n-1)){fail("ALIGNMENT",pc);return false;}
-    if(addr<DATA||addr-DATA>SIZE-n){fail("MAPPING",pc);return false;}
-    return true;
+    if(!mapping.writable){
+      if(addr<DATA||addr-DATA>SIZE-n){fail("MAPPING",pc);return false;}
+      return true;
+    }
+    const auto base=writable_base();
+    if(addr>=base && addr-base<=SIZE-n)return true;
+    if(readable(addr,n))return true;
+    fail("MAPPING",pc);return false;
   }
-  u64 load(u64 addr,unsigned n){if(!valid(addr,n))return 0;u64 v=0;for(unsigned i=0;i<n;i++)v|=u64(mem[addr-DATA+i])<<(i*8);return v;}
-  void store(u64 addr,unsigned n,u64 v){if(!valid(addr,n))return;for(unsigned i=0;i<n;i++)mem[addr-DATA+i]=static_cast<unsigned char>(v>>(i*8));}
+  u64 writable_base() const {return mapping.writable?mapping.writable:DATA;}
+  const unsigned char* readable(u64 addr,unsigned n) const {
+    for(const auto& span:mapping.readable)
+      if(n<=span.size && addr>=span.base && addr-span.base<=span.size-n)
+        return span.bytes+(addr-span.base);
+    return nullptr;
+  }
+  u64 load(u64 addr,unsigned n){
+    if(!valid(addr,n))return 0;
+    const auto* bytes=readable(addr,n);
+    if(!bytes)bytes=mem.data()+(addr-writable_base());
+    u64 v=0;
+    for(unsigned i=0;i<n;i++)v|=u64(bytes[i])<<(i*8);
+    return v;
+  }
+  void store(u64 addr,unsigned n,u64 v){
+    if(!valid(addr,n))return;
+    if(readable(addr,n)){fail("WRITE_PROTECTED",pc);return;}
+    const auto offset=addr-writable_base();
+    for(unsigned i=0;i<n;i++)mem[offset+i]=static_cast<unsigned char>(v>>(i*8));
+  }
 };
 constexpr u32 sar32(u32 x,unsigned n){return n==0?x:((x>>n)|((x&0x80000000u)?(~u32(0)<<(32-n)):0));}
 // Translated constant/variable counts are always 0..63. Handle zero before

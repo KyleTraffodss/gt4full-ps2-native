@@ -5,6 +5,7 @@
 
 extern "C" const char* ps2_aot_run_suite();
 extern "C" const char* ps2_aot_boot();
+extern "C" const char* ps2_aot_boot_mapped();
 extern "C" unsigned ps2_aot_shard_count();
 extern "C" const char* ps2_aot_run_shard(unsigned index);
 
@@ -116,5 +117,14 @@ Java_org_dot_ps2kit_MainActivity_nativeBootDisc(JNIEnv* env, jobject) {
         return copy_report(env,ps2_aot_boot());
     } catch (...) {
         return fail(env,"Synthetic boot failed");
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_dot_ps2kit_MainActivity_nativeBootMapped(JNIEnv* env, jobject) {
+    try {
+        return copy_report(env,ps2_aot_boot_mapped());
+    } catch (...) {
+        return fail(env,"Mapped boot failed");
     }
 }

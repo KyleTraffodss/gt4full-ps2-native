@@ -250,3 +250,12 @@ The first driver run stopped on window focus loss after two partitions
 70604 KiB. Cold restart and private slot replay at X=11 passed (exit 0).
 Battery samples across the commands ranged from 39.6 to 40.2 C
 (113 readings). No retail media or sustained rendering tested.
+
+## W14 source and direct loader checks
+
+Continuing from 7608e73d5b14079b3ff10b5517b77ce9eed33e61 with zero
+subagents. The [mapped boot test](docs/W14_MAPPED_BOOT.md) adds seven
+authored fixtures to the W13 corpus. Generation produced 155 translations
+and 48 explicit rejections. Standalone native parser tests passed 126
+v1 and 266 v2 cases. Five focused Python startup tests passed. All exited
+0. Full build and device evidence follow separately.

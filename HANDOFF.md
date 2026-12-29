@@ -21,8 +21,31 @@ The first driver run stopped on window focus loss after two partitions
 Battery samples across the commands ranged from 39.6 to 40.2 C
 (113 readings). No retail media or sustained rendering tested.
 
-## Next checkpoint
+## W14 in progress
 
-W13 physical gate passed. W14 can now expand the AOT boot path to
-noncontiguous ELF load segments and enforce segment permissions.
-Keep the W13 report as a regression anchor. Never commit device reports.
+W13 remote checkpoint 7608e73d5b14079b3ff10b5517b77ce9eed33e61.
+W14 step 1 adds the synthetic-disc-v2 builder and separate RX sections,
+constants and data. V1 remains independent. Next wire the C++ loader,
+AOT, UI and oracle. Generated builds stay under build-tools.
+
+Step 2 adds native v2 validation, RX/RO read spans, RW relocation and
+faults for holes or protected stores. Next connect AOT and exercise the loader.
+
+Step 3 wires noncontiguous PCs into static and indirect dispatch, adds
+--boot-mapped, JNI and the Boot mapped ELF action in 0.14.0. The original
+legacy access guard remains separate. Next add fixture oracles and run tests.
+
+Step 4 adds A68, A69, and their independent expectations. Two successes
+exercise entry in either RX range. Five precise faults exercise protection,
+bounds, NX and the gap. Corpus now expects 203 states. Verification pending.
+
+Step 5 generated 203 fixtures (155 translated, 48 rejected). Add direct
+C++ atomic rejection tests and Python metadata and cross-gap checks.
+The ignored W14 phone driver also checks the new standalone receipt.
+
+Step 6 direct loader checks passed 126 v1 and 266 v2 cases. Five focused
+Python tests passed. Initial ADB preflight found one authorized device,
+battery 38.9 C and Android SEVERE. Recheck before brief tests. See
+docs/W14_MAPPED_BOOT.md for the scope and the acceptance sequence.
+
+Step 7 full Python regression exited 0 with 177 passes and 2 skips. Next validate pinned host and Android builds.

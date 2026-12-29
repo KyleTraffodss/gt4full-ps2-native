@@ -1,0 +1,32 @@
+{
+  "id": "A69_ro_store",
+  "provenance": "Authored synthetic fixture; no game content",
+  "boot_profile": "synthetic-disc-v2",
+  "layout": {
+    "text": 1310720,
+    "second": 1572864,
+    "ro": 1703936,
+    "rw": 2359296,
+    "split": 2,
+    "entry": 1310720,
+    "constants": "11000000"
+  },
+  "words": [
+    "0x3c0a001a",
+    "0xad5f0000",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {},
+  "data_hex": "18000000",
+  "expected": {
+    "status": "fault",
+    "fault": "WRITE_PROTECTED",
+    "fault_pc": 1310724,
+    "steps": 2,
+    "regs": {
+      "10": 1703936
+    },
+    "memory_patches": []
+  }
+}

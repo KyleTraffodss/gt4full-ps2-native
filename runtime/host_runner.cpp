@@ -10,6 +10,7 @@
 
 extern "C" const char* ps2_aot_run_suite();
 extern "C" const char* ps2_aot_boot();
+extern "C" const char* ps2_aot_boot_mapped();
 extern "C" unsigned ps2_aot_shard_count();
 extern "C" const char* ps2_aot_run_shard(unsigned index);
 
@@ -60,6 +61,8 @@ int main(int argc, char** argv) {
         const char* json = nullptr;
         if (argc==2 && std::strcmp(argv[1],"--boot")==0) {
             json=ps2_aot_boot();
+        } else if (argc==2 && std::strcmp(argv[1],"--boot-mapped")==0) {
+            json=ps2_aot_boot_mapped();
         } else if (argc == 1) {
             json = ps2_aot_run_suite();
             if (json == nullptr) {
@@ -78,7 +81,7 @@ int main(int argc, char** argv) {
             }
             json = ps2_aot_run_shard(index);
         } else {
-            std::fputs("Usage: ps2kit-host [--boot | --shard-count | --shard INDEX | --frame X]\n", stderr);
+            std::fputs("Usage: ps2kit-host [--boot | --boot-mapped | --shard-count | --shard INDEX | --frame X]\n", stderr);
             return 2;
         }
         if (json == nullptr) {

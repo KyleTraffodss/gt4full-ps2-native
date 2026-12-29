@@ -81,3 +81,41 @@ class SyntheticBoot(unittest.TestCase):
             src.write_text(json.dumps({**self.obj,"initial_regs":{"28":1}}))
             self.assertNotEqual(invoke("build_aot_fixture.py","--fixtures",fixtures).returncode,0)
             self.assertFalse(manifest.exists())
+
+    def test_mapped_metadata_and_integrity(self):
+        obj=json.loads(self.file.with_name("A68_segmented_startup.json").read_text())
+        words=[int(w,16) for w in obj["words"]]
+        layout=obj["layout"]
+        data=bytes.fromhex(obj["data_hex"])
+        elf=boot.mapped_executable(words,data,layout)
+        self.assertEqual(boot.decode_mapped(elf),(words,data,layout))
+        image=boot.image(elf,boot.MAPPED)
+        meta=inspect_iso.inspect_stream(io.BytesIO(image),len(image))["boot_elf"]
+        self.assertEqual(meta["entry"],0x140008)
+        self.assertEqual([(s["virtual_address"],s["flags"],s["file_size"],s["memory_size"])
+                          for s in meta["load_segments"]],
+                         [(0x140000,5,56,56),(0x180000,5,20,20),
+                          (0x1a0000,4,4,4),(0x240000,6,4,4096)])
+        for patch in (dict(split=0),dict(split=True),dict(split=len(words)),dict(entry=0x140038),
+                      dict(entry=0x240000),dict(entry=0x180001),dict(rw=0x300000),dict(ro=0x180000),
+                      dict(text=0x400),dict(second=0x2000000),dict(ro=0x190004),dict(constants=""),
+                      dict(constants="aa"*1025),dict(constants=None)):
+            with self.subTest(field=list(patch)),self.assertRaises(ValueError):
+                boot.mapped_executable(words,data,{**layout,**patch})
+        for offset in (4,5,16,18,24,28,44,52,68,76,84,100,104,108,112,140,156,172,2047,8191):
+            raw=bytearray(elf)
+            raw[offset]^=1
+            with self.subTest(offset=offset),self.assertRaises(ValueError):
+                boot.decode_mapped(bytes(raw))
+
+    def test_no_implicit_code_across_gap(self):
+        import aot_translate as aot
+        layout=dict(text=0x140000,second=0x180000,entry=0x140000,split=2,
+                    ro=0x1a0000,rw=0x240000,constants="11000000")
+        for code,reason in (([0,0x03e00008,0],"MISSING_DELAY_SLOT"),
+                            ([0x08050002,0,0],"STATIC_TARGET_UNMAPPED"),
+                            ([0x08090000,0,0],"STATIC_TARGET_UNMAPPED")):
+            data=b"\x01"
+            image=boot.image(boot.mapped_executable(code,data,layout),boot.MAPPED)
+            _,row=aot.emit("gap",0,code,[0]*31+[0x300000],data,disc=image,layout=layout)
+            self.assertEqual((row["status"],row["fault"]),("rejected",reason))

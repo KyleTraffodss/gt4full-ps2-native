@@ -13,3 +13,7 @@ three partitions on the CPU page for the full test corpus.
 On the CPU page, **Boot synthetic disc** runs the [W13 startup test](docs/W13_BOOT.md).
 The image is generated from authored test inputs and embedded at build time.
 This button does not open a user ISO or boot a retail title.
+
+**Boot mapped ELF** runs the [W14 segmented startup](docs/W14_MAPPED_BOOT.md).
+It exercises a call across separate executable ranges, read-only constants,
+and a relocated writable page. See [handoff](HANDOFF.md) for the last run.

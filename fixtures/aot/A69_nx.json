@@ -1,0 +1,33 @@
+{
+  "id": "A69_nx",
+  "provenance": "Authored synthetic fixture; no game content",
+  "boot_profile": "synthetic-disc-v2",
+  "layout": {
+    "text": 1310720,
+    "second": 1572864,
+    "ro": 1703936,
+    "rw": 2359296,
+    "split": 3,
+    "entry": 1310720,
+    "constants": "11000000"
+  },
+  "words": [
+    "0x3c0a0024",
+    "0x01400008",
+    "0x00000000",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {},
+  "data_hex": "18000000",
+  "expected": {
+    "status": "fault",
+    "fault": "INDIRECT_TARGET_UNMAPPED",
+    "fault_pc": 1310724,
+    "steps": 3,
+    "regs": {
+      "10": 2359296
+    },
+    "memory_patches": []
+  }
+}

@@ -65,3 +65,12 @@ enabled. Pass the generated snapshot/generated/aot/A67_disc_startup.disc-fixture
 as the only argument to the test executable. Keep both files in ignored
 build output. Android uses the same runtime source and embeds only the
 bounded authored synthetic image. See [W13](docs/W13_BOOT.md).
+
+## W14 mapped startup check
+
+Run the pinned host script as above. Its oracle invokes --boot-mapped
+twice and saves mapped-results.json. Compile tests/boot_mapped_test.cpp
+with runtime/boot/disc.cpp using C++17 and assertions enabled. Pass
+snapshot/generated/aot/A68_segmented_startup.disc-fixture from that
+build as its only argument. Run the W13 parser test separately. See
+[W14](docs/W14_MAPPED_BOOT.md) for hardware acceptance and limitations.

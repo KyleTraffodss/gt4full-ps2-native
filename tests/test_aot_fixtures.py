@@ -11,7 +11,7 @@ BASE = Path(__file__).resolve().parents[1] / "fixtures" / "aot"
 MASK = (1 << 64) - 1
 SENTINEL = 0x00300000
 DATA_SIZE = 4096
-FIXTURE_COUNT = 196
+FIXTURE_COUNT = 203
 
 def integer(v):
     if type(v) is int:
@@ -151,14 +151,19 @@ def native_shards(exe, out):
     parts=[run("--shard",str(i)) for i in range(count)]
     legacy=run(code=0 if FIXTURE_COUNT<=192 else 2) or None
     total=verify_shards(parts,legacy)
-    boot=run("--boot")
-    row=json.loads(parts[-1])["fixtures"][-1]
-    if (row["id"]!="A67_disc_startup" or json.loads(boot,object_pairs_hook=unique_fields)!={"fixtures":[row]}
-            or run("--boot")!=boot):
-        raise AssertionError("standalone boot differs from oracle-verified AOT report")
-    (out/"boot-results.json").write_bytes(boot)
-    print("PASS synthetic disc boot",len(boot),hashlib.sha256(boot).hexdigest())
-    run("--boot","extra",code=2)
+    rows={r["id"]:r for r in json.loads(parts[-1])["fixtures"]}
+    for option,name,ident in (("--boot","boot","A67_disc_startup"),
+                              ("--boot-mapped","mapped","A68_segmented_startup")):
+        boot=run(option)
+        if (json.loads(boot,object_pairs_hook=unique_fields)!={"fixtures":[rows[ident]]}
+                or run(option)!=boot):
+            raise AssertionError("standalone boot differs from oracle-verified AOT report")
+        digest=hashlib.sha256(boot).hexdigest()
+        if name=="boot" and digest!="ccf4838ab5a143be8aa51217ce82e157fb78e96845cdc7ae0c21b78ae5276eea":
+            raise AssertionError("W13 boot bytes changed")
+        (out/(name+"-results.json")).write_bytes(boot)
+        print("PASS synthetic disc",option,len(boot),digest)
+        run(option,"extra",code=2)
     w10=b'{"fixtures":['+b",".join(r[13:-2] for r in parts[:2])+b"]}"
     if hashlib.sha256(w10).hexdigest()!="f99c8e30ae49be7fbb431892c04978b63c9aa877a4a798679fd3147f2a53834e":
         raise AssertionError("legacy W10 bytes changed")
@@ -192,7 +197,7 @@ class FixtureTests(unittest.TestCase):
     def test_corpus(self):
         corpus=load_corpus()
         self.assertEqual(len(corpus),FIXTURE_COUNT)
-        self.assertEqual({n.split("_")[0] for n in corpus},{f"A{i:02}" for i in range(1,68)})
+        self.assertEqual({n.split("_")[0] for n in corpus},{f"A{i:02}" for i in range(1,70)})
         earlier={name for name in corpus if int(name.split("_")[0][1:])<=28}
         self.assertEqual(len(earlier),43)
         w5={name for name in corpus if 29<=int(name.split("_")[0][1:])<=44}
@@ -211,10 +216,16 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(len(w8),40)
         self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in w8),
                          {"ok":26,"fault":6,"rejected":8})
+        w14={"A68_segmented_startup","A69_reverse_entry","A69_ro_store","A69_rx_store",
+             "A69_short_ro","A69_gap","A69_nx"}
+        self.assertEqual({n for n,f in corpus.items() if f.get("boot_profile")=="synthetic-disc-v2"},w14)
         extra={"A65_input_frame","A66_sllv_mask","A66_sllv_reserved"}
         self.assertEqual(Counter(f["expected"]["status"] for n,f in corpus.items()
-                                 if n!="A67_disc_startup"),{"ok":104,"fault":43,"rejected":48})
+                                 if n!="A67_disc_startup" and n not in w14),{"ok":104,"fault":43,"rejected":48})
         extra.add("A67_disc_startup")
+        self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in set(corpus)-w14),
+                         {"ok":105,"fault":43,"rejected":48})
+        extra.update(w14)
         self.assertTrue(extra<=corpus.keys())
         w9=set(corpus)-(original|w7|w8|extra)
         self.assertEqual(len(w9),13)
@@ -227,7 +238,7 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(Counter(corpus[n]["expected"]["status"] for n in set(corpus)-extra),
                          {"ok":102,"fault":43,"rejected":47})
         self.assertEqual(Counter(f["expected"]["status"] for f in corpus.values()),
-                         {"ok":105,"fault":43,"rejected":48})
+                         {"ok":107,"fault":48,"rejected":48})
         legacy={name for name in corpus if int(name.split("_")[0][1:])<=13}
         self.assertEqual(legacy,{
             "A01_wrap_zero","A02_shift_compare","A03_load_store",
@@ -822,6 +833,25 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(mem[:24],bytes.fromhex("18000000110000002a000000000000001100000000000000"))
         self.assertEqual(mem[24:4088],bytes(4064))
         self.assertEqual(mem[4088:],(0x300000).to_bytes(8,"little"))
+
+    def test_mapped_startup_contract(self):
+        c=load_corpus()
+        f=c["A68_segmented_startup"]
+        self.assertEqual(integer(f["words"][5])&0x3ffffff,0x180000//4)
+        self.assertEqual(f["expected"]["steps"],17)
+        regs,mem=derive(f)
+        self.assertEqual((regs[2],regs[4],regs[8],regs[10]),(42,24,17,0x1a0000))
+        self.assertEqual(regs[28:32],[0x240000,0x241000,0,0x300000])
+        self.assertEqual(mem[:20],bytes.fromhex("18000000000000002a0000000000000011000000"))
+        self.assertEqual(mem[20:4088],bytes(4068))
+        self.assertEqual(mem[4088:],(0x300000).to_bytes(8,"little"))
+        self.assertEqual(derive(c["A69_reverse_entry"])[0][2],0x24020008)
+        for suffix,reason in (("gap","MAPPING"),("short_ro","MAPPING"),("ro_store","WRITE_PROTECTED"),
+                              ("rx_store","WRITE_PROTECTED"),("nx","INDIRECT_TARGET_UNMAPPED")):
+            row=c["A69_"+suffix]
+            self.assertEqual(row["expected"]["fault"],reason)
+            self.assertEqual(row["expected"]["fault_pc"],0x140004)
+            self.assertEqual(derive(row)[1],bytes([24])+bytes(4095))
 
     def test_input_frame_abi(self):
         c=load_corpus()

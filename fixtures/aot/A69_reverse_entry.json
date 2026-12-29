@@ -1,0 +1,35 @@
+{
+  "id": "A69_reverse_entry",
+  "provenance": "Authored synthetic fixture; no game content",
+  "boot_profile": "synthetic-disc-v2",
+  "layout": {
+    "text": 1835008,
+    "second": 1572864,
+    "ro": 1703936,
+    "rw": 1114112,
+    "split": 1,
+    "entry": 1572864,
+    "constants": "11000000"
+  },
+  "words": [
+    "0x24020007",
+    "0x3c0a001c",
+    "0x8d480000",
+    "0x03e00008",
+    "0x25020001"
+  ],
+  "initial_regs": {},
+  "data_hex": "18000000",
+  "expected": {
+    "status": "ok",
+    "fault": null,
+    "fault_pc": null,
+    "steps": 4,
+    "regs": {
+      "2": 604110856,
+      "8": 604110855,
+      "10": 1835008
+    },
+    "memory_patches": []
+  }
+}

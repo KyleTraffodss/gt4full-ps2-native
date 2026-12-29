@@ -78,7 +78,8 @@ $dex=Join-Path $out 'dex'
 $rgen=Join-Path $out 'generated-r'
 New-Item -ItemType Directory -Path $classes,$dex,$rgen | Out-Null
 $apkBase=Join-Path $out 'base.apk'
-$linkArgs=@('link','--manifest',$manifest,'-I',$jar,'--min-sdk-version','28','--target-sdk-version','35','--java',$rgen,'-o',$apkBase)
+# This script packages a local debug APK only; keep the source/release manifest untouched.
+$linkArgs=@('link','--debug-mode','--manifest',$manifest,'-I',$jar,'--min-sdk-version','28','--target-sdk-version','35','--java',$rgen,'-o',$apkBase)
 $res=Join-Path $app 'res'
 if(Test-Path -LiteralPath $res -PathType Container){
     $resZip=Join-Path $out 'compiled-res.zip'
@@ -111,6 +112,11 @@ $badging=@(& $aapt 'dump' 'badging' $apk)
 if($LASTEXITCODE -ne 0){throw 'APK version verification failed'}
 $packageLine=@($badging | Where-Object {$_ -like 'package:*'})
 if($packageLine.Count -ne 1 -or $packageLine[0] -notlike "package: name='org.dot.ps2kit' versionCode='$versionCode' versionName='$versionName'*"){throw 'APK manifest package/version does not match authored source'}
+$debuggableLine=@($badging | Where-Object {$_ -match '^application-debuggable(?:\s|$)'})
+if($debuggableLine.Count -ne 1){throw 'Local debug APK missing application-debuggable marker'}
+$manifestTree=@(& $aapt 'dump' 'xmltree' $apk '--file' 'AndroidManifest.xml')
+if($LASTEXITCODE -ne 0 -or ($manifestTree -join [Environment]::NewLine) -notmatch 'android\.com/apk/res/android:debuggable\(0x0101000f\)=true'){throw 'Actual packaged AndroidManifest.xml debuggable flag not verified true'}
+'Local debug APK only: packaged android:debuggable=true verified' | Tee-Object -FilePath $log -Append
 foreach($entry in $sourceHashes){
     if((Get-FileHash -LiteralPath (Join-Path $root $entry.path) -Algorithm SHA256).Hash -ne $entry.sha256){throw "Source changed during build: $($entry.path)"}
 }

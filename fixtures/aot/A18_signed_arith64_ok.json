@@ -1,0 +1,43 @@
+{
+  "id": "A18_signed_arith64_ok",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x0109702c",
+    "0x014b782c",
+    "0x60108000",
+    "0x61110001",
+    "0x6152ffff",
+    "0x018b982e",
+    "0x01a9a02e",
+    "0x000da82e",
+    "0x0109002c",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0x7ffffffffffffffe",
+    "9": "0x0000000000000001",
+    "10": "0x8000000000000001",
+    "11": "0xffffffffffffffff",
+    "12": "0x8000000000000000",
+    "13": "0x7fffffffffffffff"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "14": "0x7fffffffffffffff",
+      "15": "0x8000000000000000",
+      "16": "0xffffffffffff8000",
+      "17": "0x7fffffffffffffff",
+      "18": "0x8000000000000000",
+      "19": "0x8000000000000001",
+      "20": "0x7ffffffffffffffe",
+      "21": "0x8000000000000001"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 11
+  }
+}

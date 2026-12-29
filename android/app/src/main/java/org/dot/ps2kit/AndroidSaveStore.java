@@ -17,10 +17,10 @@ import java.nio.charset.CodingErrorAction;
 import java.security.MessageDigest;
 import java.util.*;
 
-/** Original folder-v1 interchange; opaque payload only, never a PS2 save parser. */
+/** Transactional folder-v1 store with restricted PSU payload interchange; no game-specific semantics. */
 public final class AndroidSaveStore {
     private static final String MANIFEST = "save-manifest.json";
-    private static final String ROOT_ID = "primary:GT4 native";
+    private static final String ROOT_ID = "primary:gt4-native";
     private static final String SAVE_ID = ROOT_ID + "/savegame";
     private static final String DIRECTORY = DocumentsContract.Document.MIME_TYPE_DIR;
     private static final int MAX_TOTAL = 8 * 1024 * 1024, MAX_MANIFEST = 256 * 1024, MAX_ENTRIES = 1024;
@@ -157,7 +157,7 @@ public final class AndroidSaveStore {
         require(uri != null && "content".equals(uri.getScheme()) &&
                 "com.android.externalstorage.documents".equals(uri.getAuthority()) &&
                 DocumentsContract.isTreeUri(uri) &&
-                ROOT_ID.equals(DocumentsContract.getTreeDocumentId(uri)), "ACCESS_SCOPE: select GT4 native folder");
+                ROOT_ID.equals(DocumentsContract.getTreeDocumentId(uri)), "ACCESS_SCOPE: select gt4-native folder");
         String id = DocumentsContract.getDocumentId(uri);
         if (parent) {
             require(SAVE_ID.equals(id), "ACCESS_SCOPE: expected savegame directory");
@@ -319,6 +319,29 @@ public final class AndroidSaveStore {
     public String importSave(Uri sourceDir,String slot,String expectedId)throws Exception{
         synchronized(LOCK){Payload payload=readSaf(sourceDir,expectedId);return publish(slot(slot),payload);}
     }
+    private static Payload canonicalPsuPayload(byte[] raw,String expectedId)throws Exception{
+        AndroidPsuFormat.Psu psu=AndroidPsuFormat.parse(raw,expectedId);
+        return canonicalPayload(psu.gameId,psu.files);
+    }
+    public String importPsu(Uri sourceFile,String slot,String expectedId)throws Exception{
+        synchronized(LOCK){
+            // URI supplied by persisted, exactly scoped savegame tree listing.
+            validateSaf(sourceFile,false);
+            String child=DocumentsContract.getDocumentId(sourceFile).substring(SAVE_ID.length()+1);
+            require(child.length()<=255 && child.indexOf('\\')<0 && child.indexOf(':')<0,
+                    "ACCESS_SCOPE: invalid PSU document name");
+            for(int i=0;i<child.length();i++)require(child.charAt(i)>=32 && child.charAt(i)!=127,
+                    "ACCESS_SCOPE: invalid PSU document character");
+            // Validate bytes, never trust filename extension or MIME. Re-read
+            // the bounded source before creating/publishing any generation.
+            byte[] raw=bounded(resolver.openInputStream(sourceFile),AndroidPsuFormat.MAX_CONTAINER);
+            Payload converted=canonicalPsuPayload(raw,expectedId);
+            require(Arrays.equals(raw,bounded(resolver.openInputStream(sourceFile),AndroidPsuFormat.MAX_CONTAINER)),
+                    "SOURCE_CHANGED: PSU bytes");
+            String status=publish(slot(slot),converted);
+            return "Restricted PSU payload import; input never written; archive metadata not preserved. "+status;
+        }
+    }
     public String current(String slot)throws Exception{
         synchronized(LOCK){File s=slot(slot);Pointer p=currentPointer(s);if(p==null)return "EMPTY_SLOT";Payload v=load(s,p);
             return "folder-v1 "+p.game+" generation "+p.generation+", "+v.files.size()+" entries, manifest SHA256 "+p.digest+"; in-game verification NOT RUN.";}
@@ -344,12 +367,13 @@ public final class AndroidSaveStore {
                 "STORAGE_ERROR: provider changed output name; partial output retained");
         return DocumentsContract.buildDocumentUriUsingTree(parent,DocumentsContract.getDocumentId(out));
     }
-    private void output(Uri parent,String name,byte[] bytes)throws Exception{
+    private Uri output(Uri parent,String name,byte[] bytes)throws Exception{
         Uri out=create(parent,"application/octet-stream",name);
         OutputStream stream=resolver.openOutputStream(out,"w");
         require(stream!=null,"STORAGE_ERROR: no output stream");
         try(OutputStream target=stream){target.write(bytes);target.flush();}
         require(Arrays.equals(bytes,bounded(resolver.openInputStream(out),bytes.length)),"HASH_MISMATCH: SAF output readback");
+        return out;
     }
     public String exportSave(String slot,Uri savegameDir)throws Exception{
         synchronized(LOCK){
@@ -367,14 +391,49 @@ public final class AndroidSaveStore {
             return "Exported folder-v1 "+name+", payload readback verified; in-game verification NOT RUN.";
         }
     }
+    public String exportPsu(String slot,Uri savegameDir,String rootName)throws Exception{
+        synchronized(LOCK){
+            validateSaf(savegameDir,true); File s=slot(slot); Payload p=load(s,currentPointer(s));
+            // Explicit root name is mandatory; do not reconstruct original
+            // archive metadata or infer game-specific suffixes.
+            byte[] raw=AndroidPsuFormat.encode(rootName,p.files,p.m.game);
+            String name="PS2Kit-"+slotName(slot)+"-"+uuid()+".psu";
+            try{
+                Uri out=output(savegameDir,name,raw);
+                AndroidPsuFormat.Psu readback=AndroidPsuFormat.parse(
+                        bounded(resolver.openInputStream(out),AndroidPsuFormat.MAX_CONTAINER),p.m.game);
+                require(readback.root.equals(rootName) && AndroidPsuFormat.samePayload(p.files,readback.files),
+                        "HASH_MISMATCH: PSU exported payload");
+            }catch(Exception e){
+                throw new IOException("EXPORT_INCOMPLETE: new target "+name+
+                        " may be incomplete; original source and slot unchanged. "+e.getMessage(),e);
+            }
+            return "Exported "+name+"; restricted PSU payload readback verified, archive metadata normalized; in-game verification NOT RUN.";
+        }
+    }
+    private static Payload canonicalPayload(String game,Map<String,byte[]> content)throws Exception{
+        require(validId(game),"INVALID_ID");
+        require(content!=null && content.size()<=MAX_ENTRIES,"OVERSIZE: payload entries");
+        Set<String> aliases=new HashSet<>();
+        int total=0;
+        for(Map.Entry<String,byte[]> e:content.entrySet()){
+            require(filename(e.getKey()),"UNSAFE_NAME: payload");
+            require(aliases.add(e.getKey().toLowerCase(Locale.ROOT)),"CORRUPT: case colliding payload");
+            require(e.getValue()!=null && e.getValue().length<=MAX_TOTAL-total,"OVERSIZE: payload limit");
+            total+=e.getValue().length;
+        }
+        Map<String,byte[]> ordered=new TreeMap<>(content);
+        JSONArray entries=new JSONArray();
+        for(Map.Entry<String,byte[]> e:ordered.entrySet())entries.put(new JSONObject().put("name",e.getKey()).put("size",e.getValue().length).put("sha256",sha(e.getValue())));
+        byte[] raw=bytes(new JSONObject().put("format","folder-v1").put("game_id",game).put("entries",entries).toString()+"\n");
+        require(raw.length<=MAX_MANIFEST,"OVERSIZE: generated manifest");
+        return new Payload(manifest(raw,game),ordered);
+    }
     private static Payload fixture(int variant)throws Exception{
         Map<String,byte[]> content=new LinkedHashMap<>();
         content.put("DATA.BIN",new byte[]{0,(byte)255,13,10,(byte)variant});
         content.put("META.DAT",bytes("synthetic fixture "+variant+(char)0));
-        JSONArray entries=new JSONArray();
-        for(Map.Entry<String,byte[]> e:content.entrySet())entries.put(new JSONObject().put("name",e.getKey()).put("size",e.getValue().length).put("sha256",sha(e.getValue())));
-        byte[] raw=bytes(new JSONObject().put("format","folder-v1").put("game_id","TEST-00001").put("entries",entries).toString()+"\n");
-        return new Payload(manifest(raw,"TEST-00001"),content);
+        return canonicalPayload("TEST-00001",content);
     }
     public String createFixture(String slot)throws Exception{
         synchronized(LOCK){
@@ -392,7 +451,28 @@ public final class AndroidSaveStore {
             test.restore("fixture",backup);
             require(Arrays.equals(load(s,currentPointer(s)).files.get("DATA.BIN"),a.files.get("DATA.BIN")),"TEST_FAIL: restore");
             try{manifest(a.m.raw,"SCUS-97328");throw new IllegalStateException("TEST_FAIL: wrong region accepted");}catch(IOException expected){require(expected.getMessage().contains("REGION"),"TEST_FAIL: wrong rejection");}
-            return "PASS: internal synthetic generation/backup/restore/region rejection; SAF export/import, genuine saves and game compatibility NOT RUN.";
+            int codecCases=AndroidPsuFormat.selfTest();
+            File ps=test.slot("psu-fixture");
+            byte[] psuA=AndroidPsuFormat.encode("TEST-00001",a.files,"TEST-00001");
+            byte[] psuB=AndroidPsuFormat.encode("TEST-00001",b.files,"TEST-00001");
+            publish(ps,canonicalPsuPayload(psuA,"TEST-00001"));
+            String psuBackup=test.backup("psu-fixture");
+            publish(ps,canonicalPsuPayload(psuB,"TEST-00001"));
+            require(AndroidPsuFormat.samePayload(load(ps,currentPointer(ps)).files,b.files),"TEST_FAIL: PSU import generation");
+            test.restore("psu-fixture",psuBackup);
+            Payload restored=load(ps,currentPointer(ps));
+            require(AndroidPsuFormat.samePayload(restored.files,a.files),"TEST_FAIL: PSU restore");
+            byte[] restoredPsu=AndroidPsuFormat.encode("TEST-00001",restored.files,"TEST-00001");
+            require(Arrays.equals(psuA,restoredPsu),"TEST_FAIL: normalized PSU re-export");
+            Pointer beforeBad=currentPointer(ps);
+            try{
+                publish(ps,canonicalPsuPayload(Arrays.copyOf(psuA,psuA.length-1),"TEST-00001"));
+                throw new IllegalStateException("TEST_FAIL: truncated PSU accepted");
+            }catch(IOException expected){require(expected.getMessage().startsWith("CORRUPT:"),"TEST_FAIL: bad PSU rejection");}
+            require(currentPointer(ps).generation.equals(beforeBad.generation),"TEST_FAIL: malformed PSU changed generation");
+            return "PASS: internal synthetic generation/backup/restore/region rejection; PSU codec "+
+                    codecCases+" cases, transactional import/restore/normalized re-export + malformed rejection; "+
+                    "SAF export/import, genuine saves and game compatibility NOT RUN.";
         }
     }
 }

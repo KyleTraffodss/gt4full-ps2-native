@@ -1,0 +1,46 @@
+{
+  "id": "A14_dadd_wrap",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x65100001",
+    "0x64118000",
+    "0x65520001",
+    "0x0109982d",
+    "0x0189a02d",
+    "0x0149a82d",
+    "0x0009b02f",
+    "0x0169b82f",
+    "0x0289c02f",
+    "0x6500ffff",
+    "0x0149002d",
+    "0x0009002f",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0xffffffffffffffff",
+    "9": "0x0000000000000001",
+    "10": "0x7fffffffffffffff",
+    "11": "0x8000000000000000",
+    "12": "0x00000000ffffffff"
+  },
+  "data_hex": "",
+  "expected": {
+    "status": "ok",
+    "regs": {
+      "16": "0x0000000000000000",
+      "17": "0xffffffffffff8000",
+      "18": "0x8000000000000000",
+      "19": "0x0000000000000000",
+      "20": "0x0000000100000000",
+      "21": "0x8000000000000000",
+      "22": "0xffffffffffffffff",
+      "23": "0x7fffffffffffffff",
+      "24": "0x00000000ffffffff"
+    },
+    "memory_patches": [],
+    "fault": null,
+    "fault_pc": null,
+    "steps": 14
+  }
+}

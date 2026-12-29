@@ -21,6 +21,7 @@ import android.os.Build;
 import android.view.WindowInsets;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.view.Choreographer;
 import android.view.InputDevice;
@@ -56,10 +57,13 @@ public final class MainActivity extends Activity {
     private static final int[] WIDTH={854,960,1280,1920};
     private static final int BG=Color.rgb(20,28,40), FG=Color.rgb(233,239,245), ACCENT=Color.rgb(53,202,181);
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final ExecutorService profileWorker=Executors.newSingleThreadExecutor();
     private final Handler ui=new Handler(Looper.getMainLooper());
     private TextView report, metadata, storageStatus, saveStatus;
-    private Spinner gamePicker, savePicker;
-    private EditText slotInput, expectedInput, backupInput;
+    private Spinner gamePicker, savePicker, psuPicker;
+    private EditText slotInput, expectedInput, backupInput, psuRootInput;
+    private Button profileStart, profileCancel;
+    private TextView profileStatus;
     private SharedTree sharedTree;
     private AndroidSaveStore saveStore;
     private boolean storageBusy;
@@ -98,13 +102,24 @@ public final class MainActivity extends Activity {
         quality.setAdapter(adapter);layout.addView(quality);
         diagnostic=new DiagnosticView();
         layout.addView(diagnostic,new LinearLayout.LayoutParams(-1,dp(285)));
+        layout.addView(label("Profile: keep this Canvas mostly visible and the app in foreground for 15 minutes. Reports callback/draw arrival intervals and CPU-side draw elapsed time, not GPU/presentation or PS2-game FPS.",14));
+        LinearLayout profileButtons=new LinearLayout(this);profileButtons.setOrientation(LinearLayout.HORIZONTAL);
+        profileStart=new Button(this);profileStart.setText("Start 15 min");
+        profileCancel=new Button(this);profileCancel.setText("Cancel profile");profileCancel.setEnabled(false);
+        profileButtons.addView(profileStart,new LinearLayout.LayoutParams(0,-2,1));
+        profileButtons.addView(profileCancel,new LinearLayout.LayoutParams(0,-2,1));
+        layout.addView(profileButtons);
+        profileStatus=label("Profile not run; no device performance claim.",14);profileStatus.setTextIsSelectable(true);
+        layout.addView(profileStatus);
+        profileStart.setOnClickListener(v->diagnostic.beginProfile());
+        profileCancel.setOnClickListener(v->diagnostic.finishProfile("cancelled","Cancelled by user"));
         quality.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             @Override public void onItemSelected(AdapterView<?> parent,View view,int pos,long id){diagnostic.resize(pos);}
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });
         layout.addView(label("Shared storage",20));
-        layout.addView(label("Internal storage / GT4 native / game and savegame. Create or select the GT4 native folder using the Android folder picker. Only that folder is authorized; no root or Android/data access.",14));
-        addStorageButton(layout,"Choose GT4 native folder",()->chooseTree());
+        layout.addView(label("Internal storage / gt4-native / game and savegame. Create or select the gt4-native folder using the Android folder picker. Only that folder is authorized; no root or Android/data access.",14));
+        addStorageButton(layout,"Choose gt4-native folder",()->chooseTree());
         addStorageButton(layout,"Refresh folder listings",()->loadFolder(null,0,false));
         storageStatus=label("No shared folder selected.",14);layout.addView(storageStatus);
         layout.addView(label("Game input (read-only)",20));
@@ -114,9 +129,13 @@ public final class MainActivity extends Activity {
         layout.addView(label("Save slots",20));
         layout.addView(label("Select a save directory inside savegame. Imported data uses app-private slots. Game ID is your expected identity, not a proof of completion or a game-specific checksum.",14));
         savePicker=new Spinner(this);layout.addView(savePicker);
+        layout.addView(label("PSU files directly inside savegame",13));
+        psuPicker=new Spinner(this);layout.addView(psuPicker);
         slotInput=input(layout,"Slot ID","slot1");
         expectedInput=input(layout,"Expected saved-game ID","SCUS-97328");
         backupInput=input(layout,"Backup UUID","");
+        psuRootInput=input(layout,"PSU export root name (explicit, not inferred)","");
+        layout.addView(label("Restricted PSU payload import/export; export normalizes container metadata. A successful parse/roundtrip does not prove in-game progress, checksum, or compatibility.",14));
         saveStatus=label("No operation performed.",14);saveStatus.setTextIsSelectable(true);layout.addView(saveStatus);
         addStorageButton(layout,"Import selected save folder",()->{
             SharedTree.Entry source=selected(savePicker);
@@ -125,9 +144,21 @@ public final class MainActivity extends Activity {
             performSave(()->saveStore().importSave(source.uri,slot,expected),false);
         });
         addStorageButton(layout,"Export slot to savegame folder",()->{
-            if(sharedTree==null){saveStatus.setText("Authorize GT4 native first.");return;}
+            if(sharedTree==null){saveStatus.setText("Authorize gt4-native first.");return;}
             final Uri destination=sharedTree.savegame();final String slot=slotInput.getText().toString();
             performSave(()->saveStore().exportSave(slot,destination),false);
+        });
+        addStorageButton(layout,"Import selected PSU file",()->{
+            SharedTree.Entry source=selected(psuPicker);
+            if(source==null){saveStatus.setText("Select a .psu file first.");return;}
+            final String slot=slotInput.getText().toString(),expected=expectedInput.getText().toString();
+            performSave(()->saveStore().importPsu(source.uri,slot,expected),false);
+        });
+        addStorageButton(layout,"Export slot as PSU",()->{
+            if(sharedTree==null){saveStatus.setText("Authorize gt4-native first.");return;}
+            final String slot=slotInput.getText().toString(),rootName=psuRootInput.getText().toString();
+            final Uri destination=sharedTree.savegame();
+            performSave(()->saveStore().exportPsu(slot,destination,rootName),false);
         });
         addStorageButton(layout,"Inspect slot",()->{
             final String slot=slotInput.getText().toString();performSave(()->saveStore().current(slot),false);
@@ -143,10 +174,22 @@ public final class MainActivity extends Activity {
         addStorageButton(layout,"Create synthetic TEST-00001 fixture slot",()->performSave(()->saveStore().createFixture("fixture"),false));
         addStorageButton(layout,"Run isolated synthetic save self-test",()->performSave(()->saveStore().selfTest(),false));
         String saved= getPreferences(MODE_PRIVATE).getString("shared-tree",null);
-        if(saved!=null)loadFolder(Uri.parse(saved),0,false);
+        if(saved!=null){
+            Uri previous=Uri.parse(saved);
+            if(SharedTree.isExpected(previous))loadFolder(previous,0,false);
+            else{
+                getPreferences(MODE_PRIVATE).edit().remove("shared-tree").apply();
+                storageStatus.setText("Stored folder differs from gt4-native. Select gt4-native; previous folder not accessed.");
+            }
+        }
     }
     private Button addStorageButton(LinearLayout layout,String title,Runnable action){
-        Button b=new Button(this);b.setText(title);b.setOnClickListener(v->{if(!storageBusy)action.run();});layout.addView(b);storageButtons.add(b);return b;
+        Button b=new Button(this);b.setText(title);b.setOnClickListener(v->{
+            if(!storageBusy){
+                if(diagnostic!=null&&diagnostic.profile!=null)diagnostic.finishProfile("interrupted","Storage operation requested");
+                action.run();
+            }
+        });layout.addView(b);storageButtons.add(b);return b;
     }
     private EditText input(LinearLayout layout,String title,String initial){
         layout.addView(label(title,13));EditText field=new EditText(this);
@@ -176,39 +219,42 @@ public final class MainActivity extends Activity {
     private void loadFolder(Uri chosen,int returnedFlags,boolean newlySelected){
         if(storageBusy)return;
         final Uri tree=chosen==null?(sharedTree==null?null:sharedTree.tree()):chosen;
-        if(tree==null){storageStatus.setText("Choose GT4 native first.");return;}
+        if(tree==null){storageStatus.setText("Choose gt4-native first.");return;}
         setStorageBusy(true);storageStatus.setText("Checking selected folder and its two child directories.");
         worker.execute(()->{
-            SharedTree candidate=null;List<SharedTree.Entry> games=new ArrayList<>(),saves=new ArrayList<>();
+            SharedTree candidate=null;List<SharedTree.Entry> games=new ArrayList<>(),saves=new ArrayList<>(),psus=new ArrayList<>();
             String result;boolean acquired=false;
             try{
-                if(!SharedTree.isExpected(tree))throw new IOException("Only the internal shared GT4 native folder may be selected");
+                if(!SharedTree.isExpected(tree))throw new IOException("Only the internal shared gt4-native folder may be selected");
                 if(newlySelected&&!persistedReadWrite(tree)){
                     int grants=returnedFlags&(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
                     if(grants!=(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION))throw new SecurityException("Read and write tree permissions required");
                     getContentResolver().takePersistableUriPermission(tree,grants);acquired=true;
                 }
-                if(!persistedReadWrite(tree))throw new SecurityException("Persistent folder grant unavailable; select GT4 native again");
+                if(!persistedReadWrite(tree))throw new SecurityException("Persistent folder grant unavailable; select gt4-native again");
                 SharedTree t=new SharedTree(this,tree);
                 for(SharedTree.Entry e:t.list(t.game()))if(!DocumentsContract.Document.MIME_TYPE_DIR.equals(e.mime))games.add(e);
-                for(SharedTree.Entry e:t.list(t.savegame()))if(DocumentsContract.Document.MIME_TYPE_DIR.equals(e.mime))saves.add(e);
+                for(SharedTree.Entry e:t.list(t.savegame())){
+                    if(DocumentsContract.Document.MIME_TYPE_DIR.equals(e.mime))saves.add(e);
+                    else if(e.name.toLowerCase(Locale.ROOT).endsWith(".psu"))psus.add(e);
+                }
                 candidate=t;
-                result="FOLDER READY: GT4 native / game ("+games.size()+" files), savegame ("+saves.size()+" directories). Refresh after adding files.";
+                result="FOLDER READY: gt4-native / game ("+games.size()+" files), savegame ("+saves.size()+" directories, "+psus.size()+" PSU files). Refresh after adding files.";
             }catch(Exception e){
                 if(acquired){try{getContentResolver().releasePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);}catch(Exception ignored){}}
                 result="FAIL - folder access: "+e;
             }
             final SharedTree valid=candidate;final String message=result;
             ui.post(()->{if(!ended){
-                if(valid!=null){sharedTree=valid;getPreferences(MODE_PRIVATE).edit().putString("shared-tree",valid.tree().toString()).apply();replaceItems(gamePicker,games);replaceItems(savePicker,saves);}
-                else{sharedTree=null;replaceItems(gamePicker,new ArrayList<>());replaceItems(savePicker,new ArrayList<>());}
+                if(valid!=null){sharedTree=valid;getPreferences(MODE_PRIVATE).edit().putString("shared-tree",valid.tree().toString()).apply();replaceItems(gamePicker,games);replaceItems(savePicker,saves);replaceItems(psuPicker,psus);}
+                else{sharedTree=null;replaceItems(gamePicker,new ArrayList<>());replaceItems(savePicker,new ArrayList<>());replaceItems(psuPicker,new ArrayList<>());}
                 storageStatus.setText(message);setStorageBusy(false);
             }});
         });
     }
     private void inspectGame(){
         SharedTree.Entry e=selected(gamePicker);
-        if(sharedTree==null||e==null){metadata.setText("Choose GT4 native and a game file first.");return;}
+        if(sharedTree==null||e==null){metadata.setText("Choose gt4-native and a game file first.");return;}
         setStorageBusy(true);metadata.setText("Checking selected game metadata and read-only access.");
         worker.execute(()->{
             String access;
@@ -248,6 +294,9 @@ public final class MainActivity extends Activity {
             throw new IOException("Previous report still exists");
     }
     private static String saveNativeReport(AtomicFile f,String value) throws IOException, JSONException, NoSuchAlgorithmException{
+        return saveVerifiedJson(f,value,"FIXTURE_REPORT_SAVED");
+    }
+    private static String saveVerifiedJson(AtomicFile f,String value,String event) throws IOException, JSONException, NoSuchAlgorithmException{
         if(value.length()>MAX_REPORT_BYTES)throw new IOException("Native report exceeds size limit");
         byte[] exact=value.getBytes(StandardCharsets.UTF_8);
         if(exact.length>MAX_REPORT_BYTES)throw new IOException("UTF-8 report exceeds size limit");
@@ -278,10 +327,11 @@ public final class MainActivity extends Activity {
         }
         byte[] actual=check.digest(), intended=MessageDigest.getInstance("SHA-256").digest(exact);
         if(observed!=exact.length||!MessageDigest.isEqual(actual,intended))throw new IOException("Stored report differs from native output");
-        Log.i("PS2Kit","FIXTURE_REPORT_SAVED bytes="+observed+" sha256="+digest);
+        Log.i("PS2Kit",event+" bytes="+observed+" sha256="+digest);
         return "Report saved and verified: "+observed+" bytes, SHA-256 "+digest+"\n";
     }
     private void runNative(){
+        if(diagnostic!=null&&diagnostic.profile!=null)diagnostic.finishProfile("interrupted","Native fixture execution requested");
         if(!libraryLoaded){report.setText("FAIL · native library missing: "+libraryError);return;}
         run.setEnabled(false);report.setText("RUNNING · native fixture call in background…");
         worker.execute(()->{
@@ -314,10 +364,10 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume(){super.onResume();if(diagnostic!=null)diagnostic.start();}
     @Override protected void onPause(){if(diagnostic!=null)diagnostic.stop();super.onPause();}
-    @Override protected void onDestroy(){ended=true;if(diagnostic!=null)diagnostic.dispose();worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){ended=true;if(diagnostic!=null)diagnostic.dispose();worker.shutdownNow();profileWorker.shutdown();super.onDestroy();}
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event){
         if(diagnostic!=null&&(event.getSource()&InputDevice.SOURCE_JOYSTICK)==InputDevice.SOURCE_JOYSTICK&&event.getAction()==MotionEvent.ACTION_MOVE){
-            diagnostic.axisX=axis(event,MotionEvent.AXIS_X);diagnostic.axisY=axis(event,MotionEvent.AXIS_Y);return true;
+            diagnostic.axisX=axis(event,MotionEvent.AXIS_X);diagnostic.axisY=axis(event,MotionEvent.AXIS_Y);diagnostic.recordInput(event.getEventTime());return true;
         }
         return super.dispatchGenericMotionEvent(event);
     }
@@ -331,37 +381,124 @@ public final class MainActivity extends Activity {
             (e.getKeyCode()>=KeyEvent.KEYCODE_DPAD_UP&&e.getKeyCode()<=KeyEvent.KEYCODE_DPAD_CENTER))){
             if(e.getAction()==KeyEvent.ACTION_DOWN)diagnostic.lastKey=KeyEvent.keyCodeToString(e.getKeyCode());
             else if(e.getAction()==KeyEvent.ACTION_UP)diagnostic.lastKey="released "+KeyEvent.keyCodeToString(e.getKeyCode());
+            if(e.getAction()==KeyEvent.ACTION_DOWN||e.getAction()==KeyEvent.ACTION_UP)diagnostic.recordInput(e.getEventTime());
         }
         return super.dispatchKeyEvent(e);
     }
     private final class DiagnosticView extends View implements Choreographer.FrameCallback {
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF dst=new RectF();
+        final Rect profileVisibleRect=new Rect();
         final long[] intervals=new long[120];
         final float[] touchX=new float[10],touchY=new float[10];
         Bitmap buffer; Canvas surface;
         int res=0,touches=0,count=0,index=0;
-        long lastFrame=0;boolean active;
+        long lastFrame=0, nextOverlayNs=0, nextProfileUpdateNs=0;boolean active,profileFinishing;
+        DiagnosticMetrics profile;
+        String overlayTiming="Frame callbacks: waiting",overlayInput="";
+        final Runnable profileDeadline=()->checkProfileDeadline();
         float axisX,axisY;
         String lastKey="none",bufferError="";
         DiagnosticView(){super(MainActivity.this);setClickable(true);setFocusable(true);resize(0);}
         void resize(int value){
             if(value<0||value>=HEIGHT.length)return;
             if(buffer!=null&&res==value)return;
+            if(profile!=null)finishProfile("interrupted","Resolution changed");
             Bitmap next;
             try{next=Bitmap.createBitmap(WIDTH[value],HEIGHT[value],Bitmap.Config.ARGB_8888);}
             catch(OutOfMemoryError|IllegalArgumentException e){bufferError="Buffer allocation failed: "+value;invalidate();return;}
             buffer=next;surface=new Canvas(next);res=value;bufferError="";
             // Let GC reclaim the previous bitmap; the renderer may still hold it.
-            count=0;index=0;lastFrame=0;invalidate();
+            count=0;index=0;lastFrame=0;nextOverlayNs=0;invalidate();
         }
-        void start(){if(active)return;active=true;lastFrame=0;count=0;index=0;Choreographer.getInstance().postFrameCallback(this);}
-        void stop(){active=false;Choreographer.getInstance().removeFrameCallback(this);lastFrame=0;touches=0;axisX=axisY=0;lastKey="none";}
+        void start(){if(active)return;active=true;lastFrame=0;count=0;index=0;nextOverlayNs=0;Choreographer.getInstance().postFrameCallback(this);}
+        void stop(){
+            if(profile!=null)finishProfile("interrupted","Activity paused or destroyed");
+            active=false;Choreographer.getInstance().removeFrameCallback(this);lastFrame=0;touches=0;axisX=axisY=0;lastKey="none";
+            ui.removeCallbacks(profileDeadline);
+        }
+        private boolean profileVisible(){
+            if(!active||!isShown()||getWidth()<=0||getHeight()<=0||!getGlobalVisibleRect(profileVisibleRect))return false;
+            long full=(long)getWidth()*getHeight(), visible=(long)profileVisibleRect.width()*profileVisibleRect.height();
+            return visible>=((full+1)/2);
+        }
+        void beginProfile(){
+            if(profile!=null||profileFinishing)return;
+            if(storageBusy||!run.isEnabled()){
+                profileStatus.setText("Profile not started: wait until the save/storage or native fixture operation finishes.");
+                return;
+            }
+            if(buffer==null||!bufferError.isEmpty()||!profileVisible()){
+                profileStatus.setText("Profile not started: foreground Canvas with working buffer and at least half visible required. Scroll to show the renderer.");
+                return;
+            }
+            long now=SystemClock.elapsedRealtimeNanos();
+            try{profile=new DiagnosticMetrics(now,buffer.getWidth(),buffer.getHeight());}
+            catch(OutOfMemoryError|IllegalArgumentException e){profileStatus.setText("FAIL - bounded profile allocation: "+e);return;}
+            profileStart.setEnabled(false);profileCancel.setEnabled(true);
+            nextProfileUpdateNs=now;
+            profileStatus.setText("RUNNING 0 / 900 s | Previous saved profile remains until this run is saved. Keep the Canvas visible.");
+            ui.removeCallbacks(profileDeadline);ui.postDelayed(profileDeadline,DiagnosticMetrics.TARGET_NS/1_000_000L);
+        }
+        private void checkProfileDeadline(){
+            DiagnosticMetrics running=profile;
+            if(running==null)return;
+            long now=SystemClock.elapsedRealtimeNanos();
+            if(!profileVisible())finishProfile("interrupted","Canvas not visible or Activity inactive");
+            else if(running.isDue(now))finishProfile("timer_completed","15 minute diagnostic timer elapsed");
+            else ui.postDelayed(profileDeadline,Math.max(1,(running.remainingNs(now)+999_999L)/1_000_000L));
+        }
+        void finishProfile(String outcome,String reason){
+            DiagnosticMetrics snapshot=profile;
+            if(snapshot==null)return;
+            long now=SystemClock.elapsedRealtimeNanos();
+            snapshot.finish(now,outcome,reason);
+            profile=null;profileFinishing=true;ui.removeCallbacks(profileDeadline);
+            profileCancel.setEnabled(false);profileStart.setEnabled(false);
+            profileStatus.setText("Finalizing "+outcome+" profile; sorting bounded samples and verifying app-private report.");
+            try{
+                profileWorker.execute(()->{
+                    String result;
+                    try{
+                        String json=snapshot.toJson();
+                        String summary=snapshot.summaryText();
+                        String saved=saveVerifiedJson(new AtomicFile(new File(getFilesDir(),"diagnostic-profile.json")),json,"PROFILE_REPORT_SAVED");
+                        result=summary+"\n"+saved;
+                    }catch(Exception|LinkageError e){
+                        result="FAIL - profile summary/report: "+e+"; previous saved report is not current-run evidence.";
+                    }
+                    final String message=result;
+                    ui.post(()->{
+                        profileFinishing=false;
+                        if(!ended){profileStatus.setText(message);profileStart.setEnabled(true);}
+                    });
+                });
+            }catch(RuntimeException e){
+                profileFinishing=false;profileStatus.setText("FAIL - profile worker unavailable: "+e);
+                if(!ended)profileStart.setEnabled(true);
+            }
+        }
+        void recordInput(long eventUptimeMs){
+            if(profile!=null&&!profile.isDue(SystemClock.elapsedRealtimeNanos()))
+                profile.input(eventUptimeMs,SystemClock.uptimeMillis());
+        }
+        private void sampleProfileCallback(long now){
+            DiagnosticMetrics running=profile;
+            if(running==null)return;
+            if(!profileVisible()){finishProfile("interrupted","Canvas less than half visible or Activity inactive");return;}
+            if(running.isDue(now)){finishProfile("timer_completed","15 minute diagnostic timer elapsed");return;}
+            running.callback(now);
+            if(now>=nextProfileUpdateNs){
+                nextProfileUpdateNs=now+1_000_000_000L;
+                profileStatus.setText(String.format(Locale.US,"RUNNING %d / 900 s | %,d callbacks, %,d draw invocations",
+                    running.elapsedNs(now)/1_000_000_000L,running.callbackCount(),running.drawCount()));
+            }
+        }
         void dispose(){stop();if(buffer!=null){buffer=null;surface=null;}}
         @Override public void doFrame(long time){
             if(!active)return;
             if(lastFrame>0&&time>lastFrame){intervals[index]=time-lastFrame;index=(index+1)%intervals.length;count=Math.min(count+1,intervals.length);}
-            lastFrame=time;invalidate();Choreographer.getInstance().postFrameCallback(this);
+            lastFrame=time;sampleProfileCallback(SystemClock.elapsedRealtimeNanos());invalidate();Choreographer.getInstance().postFrameCallback(this);
         }
         void geometry(){
             int w=buffer.getWidth(),h=buffer.getHeight();surface.drawColor(Color.rgb(8,16,27));
@@ -373,22 +510,36 @@ public final class MainActivity extends Activity {
             paint.setColor(Color.rgb(236,183,89));for(int i=0;i<touches;i++)surface.drawCircle(touchX[i]*w,touchY[i]*h,h*0.035f,paint);
             paint.setColor(FG);paint.setTextSize(h*0.037f);
             surface.drawText("JAVA CANVAS  |  "+w+" × "+h,w*0.04f,h*0.08f,paint);
-            double total=0,max=0;for(int i=0;i<count;i++){double ms=intervals[i]/1_000_000d;total+=ms;max=Math.max(max,ms);}
-            String timing=count==0?"Frame callbacks: waiting":String.format(Locale.US,"Callback interval avg %.1f ms, max %.1f ms (%d)",total/count,max,count);
-            surface.drawText(timing,w*0.04f,h*0.92f,paint);
-            surface.drawText(String.format(Locale.US,"Touch %d  |  Axis %.2f %.2f  |  %s",touches,axisX,axisY,lastKey),w*0.04f,h*0.98f,paint);
+            // Refresh diagnostic text at most four times per second instead of formatting on every draw.
+            long now=SystemClock.elapsedRealtimeNanos();
+            if(now>=nextOverlayNs){
+                nextOverlayNs=now+250_000_000L;
+                double total=0,max=0;for(int i=0;i<count;i++){double ms=intervals[i]/1_000_000d;total+=ms;max=Math.max(max,ms);}
+                overlayTiming=count==0?"Frame callbacks: waiting":String.format(Locale.US,"Callback interval avg %.1f ms, max %.1f ms (%d)",total/count,max,count);
+                overlayInput=String.format(Locale.US,"Touch %d  |  Axis %.2f %.2f  |  %s",touches,axisX,axisY,lastKey);
+            }
+            surface.drawText(overlayTiming,w*0.04f,h*0.92f,paint);
+            surface.drawText(overlayInput,w*0.04f,h*0.98f,paint);
         }
         @Override protected void onDraw(Canvas c){
-            super.onDraw(c);c.drawColor(Color.BLACK);
-            if(buffer==null){paint.setColor(FG);paint.setTextSize(dp(14));c.drawText("Buffer unavailable",dp(10),dp(25),paint);return;}
-            geometry();
-            float scale=Math.min(getWidth()/(float)buffer.getWidth(),getHeight()/(float)buffer.getHeight());
-            float w=buffer.getWidth()*scale,h=buffer.getHeight()*scale;
-            dst.set((getWidth()-w)/2,(getHeight()-h)/2,(getWidth()+w)/2,(getHeight()+h)/2);
-            paint.setFilterBitmap(true);paint.setColor(Color.WHITE);c.drawBitmap(buffer,null,dst,paint);
-            if(!bufferError.isEmpty()){paint.setColor(FG);paint.setTextSize(dp(14));c.drawText(bufferError,dp(10),dp(25),paint);}
+            DiagnosticMetrics sampled=profile;
+            long begin=sampled==null?0:SystemClock.elapsedRealtimeNanos();
+            if(sampled!=null)sampled.drawStarted(begin,SystemClock.uptimeMillis());
+            try{
+                super.onDraw(c);c.drawColor(Color.BLACK);
+                if(buffer==null){paint.setColor(FG);paint.setTextSize(dp(14));c.drawText("Buffer unavailable",dp(10),dp(25),paint);return;}
+                geometry();
+                float scale=Math.min(getWidth()/(float)buffer.getWidth(),getHeight()/(float)buffer.getHeight());
+                float w=buffer.getWidth()*scale,h=buffer.getHeight()*scale;
+                dst.set((getWidth()-w)/2,(getHeight()-h)/2,(getWidth()+w)/2,(getHeight()+h)/2);
+                paint.setFilterBitmap(true);paint.setColor(Color.WHITE);c.drawBitmap(buffer,null,dst,paint);
+                if(!bufferError.isEmpty()){paint.setColor(FG);paint.setTextSize(dp(14));c.drawText(bufferError,dp(10),dp(25),paint);}
+            }finally{
+                if(sampled!=null)sampled.drawFinished(begin,SystemClock.elapsedRealtimeNanos());
+            }
         }
         @Override public boolean onTouchEvent(MotionEvent e){
+            recordInput(e.getEventTime());
             switch(e.getActionMasked()){
                 case MotionEvent.ACTION_UP: case MotionEvent.ACTION_CANCEL:
                     touches=0;getParent().requestDisallowInterceptTouchEvent(false);performClick();return true;

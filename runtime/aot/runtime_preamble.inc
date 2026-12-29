@@ -17,6 +17,23 @@ struct State {
   u64 get(unsigned i) const { return i ? r[i] : 0; }
   void set(unsigned i,u64 v){ if(i)r[i]=v; }
   void fail(const char* msg,u32 where){faulted=true;fault=msg;pc=where;}
+  // Evaluate in unsigned modular bit patterns to avoid host signed overflow.
+  // Word operations inspect the low 32 bits and sign-extend a successful result.
+  // No architectural destination is written until the overflow test has passed;
+  // even a discarded result (destination r0) can fail.
+  bool signed_arith(unsigned dest,u64 lhs,u64 rhs,bool word,bool subtract) {
+    const u64 mask=word?0xffffffffULL:~u64(0);
+    const u64 sign=word?0x80000000ULL:0x8000000000000000ULL;
+    lhs&=mask;rhs&=mask;
+    const u64 result=(subtract?lhs-rhs:lhs+rhs)&mask;
+    const bool left_negative=(lhs&sign)!=0;
+    const bool right_negative=(rhs&sign)!=0;
+    const bool result_negative=(result&sign)!=0;
+    const bool overflow_possible=subtract?(left_negative!=right_negative):(left_negative==right_negative);
+    if(overflow_possible&&left_negative!=result_negative){fail("OVERFLOW",pc);return false;}
+    set(dest,result_negative?(result|~mask):result);
+    return true;
+  }
   bool tick(u32 where){if(++steps>LIMIT){fail("STEP_LIMIT",where);return false;}pc=where;return true;}
   bool valid(u64 addr,unsigned n){if(addr&(n-1)){fail("ALIGNMENT",pc);return false;}if(addr<DATA||addr-DATA>SIZE-n){fail("MAPPING",pc);return false;}return true;}
   u64 load(u64 addr,unsigned n){if(!valid(addr,n))return 0;u64 v=0;for(unsigned i=0;i<n;i++)v|=u64(mem[addr-DATA+i])<<(i*8);return v;}
@@ -24,6 +41,13 @@ struct State {
 };
 constexpr u64 sx(u64 v,unsigned bits){u64 mask=(u64(1)<<bits)-1;v&=mask;return (v&(u64(1)<<(bits-1)))?v|~mask:v;}
 constexpr u32 sar32(u32 x,unsigned n){return n==0?x:((x>>n)|((x&0x80000000u)?(~u32(0)<<(32-n)):0));}
+// Translated constant/variable counts are always 0..63. Handle zero before
+// assembling the sign fill, avoiding a shift by the type width.
+constexpr u64 sar64(u64 x,unsigned n){
+  if(n==0)return x;
+  const u64 fill=(x&0x8000000000000000ULL)?(~u64(0)<<(64-n)):0;
+  return (x>>n)|fill;
+}
 constexpr bool slt(u64 a,u64 b){return (a^0x8000000000000000ULL)<(b^0x8000000000000000ULL);}
 std::string hex64(u64 v,unsigned width){std::ostringstream o;o<<std::hex<<std::setw(width)<<std::setfill('0')<<v;return o.str();}
 std::string record(const char* id,State const&s,const char* status,const char* diag=nullptr){

@@ -40,6 +40,8 @@ def dec(word,pc):
     a,b=get(rs),get(rt)
     setr=lambda n,x:f"s.set({n},{x});"
     sx32=lambda x:f"sx(u32({x}),32)"
+    # The width and operation flags are constants in the emitted native code.
+    trapping=lambda dest,left,right,word,sub:f"if(!s.signed_arith({dest},{left},{right},{str(word).lower()},{str(sub).lower()}))goto fault;"
     err=lambda reason: (_ for _ in ()).throw(Reject(pc,word,reason))
     if word==0: return ("nop","")
     if op==0:
@@ -47,6 +49,24 @@ def dec(word,pc):
             if rs: err("RESERVED_ENCODING")
             val={0:f"u32({b})<<{sh}",2:f"u32({b})>>{sh}",3:f"sar32(u32({b}),{sh})"}[fn]
             return (["SLL","SRL","SRA"][{0:0,2:1,3:2}[fn]],setr(rd,sx32(val)))
+        # The R5900 encodes a 64-bit immediate shift as either sa or sa+32.
+        if fn in (0x38,0x3a,0x3b,0x3c,0x3e,0x3f):
+            if rs: err("RESERVED_ENCODING")
+            n=sh+32 if fn in (0x3c,0x3e,0x3f) else sh
+            val={0x38:("DSLL",f"{b}<<{n}"),0x3a:("DSRL",f"{b}>>{n}"),
+                 0x3b:("DSRA",f"sar64({b},{n})"),0x3c:("DSLL32",f"{b}<<{n}"),
+                 0x3e:("DSRL32",f"{b}>>{n}"),0x3f:("DSRA32",f"sar64({b},{n})")}
+            name,expr=val[fn];return name,setr(rd,expr)
+        if fn in (0x14,0x16,0x17):
+            if sh: err("RESERVED_ENCODING")
+            n=f"u32({a}&63u)"
+            val={0x14:("DSLLV",f"{b}<<{n}"),0x16:("DSRLV",f"{b}>>{n}"),
+                 0x17:("DSRAV",f"sar64({b},{n})")}
+            name,expr=val[fn];return name,setr(rd,expr)
+        if fn in (0x20,0x22,0x2c,0x2e):
+            if sh: err("RESERVED_ENCODING")
+            name={0x20:"ADD",0x22:"SUB",0x2c:"DADD",0x2e:"DSUB"}[fn]
+            return name,trapping(rd,a,b,fn in (0x20,0x22),fn in (0x22,0x2e))
         if fn==8:
             if rt or rd or sh: err("RESERVED_ENCODING")
             return ("JR",rs)
@@ -58,6 +78,8 @@ def dec(word,pc):
                 0x2a:("SLT",f"slt({a},{b})"),0x2b:("SLTU",f"{a}<{b}"),0x2d:("DADDU",f"{a}+{b}"),0x2f:("DSUBU",f"{a}-{b}")}
             n,v=data[fn];return n,setr(rd,v)
         err("UNSUPPORTED_SPECIAL")
+    if op in (8,0x18):
+        return ("ADDI" if op==8 else "DADDI",trapping(rt,a,f"u64({si})",op==8,False))
     if op==9:return ("ADDIU",setr(rt,sx32(f"u32({a})+u32({si})")))
     if op==0x19:return ("DADDIU",setr(rt,f"{a}+u64({si})"))
     if op==0xf:

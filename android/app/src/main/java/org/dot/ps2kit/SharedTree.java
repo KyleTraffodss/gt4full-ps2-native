@@ -12,10 +12,10 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 
-/** Scoped access to one user-selected GT4 native root. No direct filesystem access. */
+/** Scoped access to one user-selected gt4-native root. No direct filesystem access. */
 final class SharedTree {
     private static final String AUTH="com.android.externalstorage.documents";
-    static final String ROOT_ID="primary:GT4 native";
+    static final String ROOT_ID="primary:gt4-native";
     private final ContentResolver resolver;
     private final Uri selected,root,game,savegame;
 
@@ -30,11 +30,11 @@ final class SharedTree {
     }
 
     SharedTree(Context context,Uri tree) throws IOException {
-        if(!isExpected(tree))throw new IOException("Select the GT4 native folder in internal shared storage, not its parent");
+        if(!isExpected(tree))throw new IOException("Select the gt4-native folder in internal shared storage, not its parent");
         resolver=context.getContentResolver();
         selected=tree;
         root=DocumentsContract.buildDocumentUriUsingTree(selected,ROOT_ID);
-        requireDirectory(root,"GT4 native");
+        requireDirectory(root,"gt4-native");
         game=ensureDirectory(root,"game");
         savegame=ensureDirectory(root,"savegame");
     }
@@ -92,8 +92,9 @@ final class SharedTree {
             while(c.moveToNext()){
                 if(out.size()>=10000)throw new IOException("Too many entries in selected folder (limit 10000)");
                 String id=c.getString(0),name=c.getString(1),mime=c.getString(2);
-                if(id==null||name==null||mime==null||!id.startsWith(documentId+"/")||
-                    id.substring(documentId.length()+1).contains("/")||name.indexOf('/')>=0||name.indexOf('\\')>=0)throw new IOException("Malformed child document identity");
+                if(id==null||name==null||mime==null||name.isEmpty()||".".equals(name)||"..".equals(name)||
+                    name.indexOf('/')>=0||name.indexOf('\\')>=0||!id.equals(documentId+"/"+name))
+                    throw new IOException("Malformed child document identity");
                 out.add(new Entry(DocumentsContract.buildDocumentUriUsingTree(selected,id),name,mime,c.isNull(3)?-1L:c.getLong(3)));
             }
         }

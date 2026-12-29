@@ -1,0 +1,35 @@
+{
+  "id": "A19_add_pos_overflow",
+  "provenance": "Authored synthetic fixture; no game content",
+  "words": [
+    "0x24020007",
+    "0xa20b0001",
+    "0x01095020",
+    "0x24030063",
+    "0x03e00008",
+    "0x00000000"
+  ],
+  "initial_regs": {
+    "8": "0x000000007fffffff",
+    "9": "0x0000000000000001",
+    "10": "0x123456789abcdef0",
+    "11": "0x00000000000000a5",
+    "16": "0x0000000000200000"
+  },
+  "data_hex": "10203040",
+  "expected": {
+    "status": "fault",
+    "regs": {
+      "2": "0x0000000000000007"
+    },
+    "memory_patches": [
+      {
+        "offset": 1,
+        "hex": "a5"
+      }
+    ],
+    "fault": "OVERFLOW",
+    "fault_pc": 1048584,
+    "steps": 3
+  }
+}

@@ -38,3 +38,9 @@ Regenerate the authored inputs and translated source before building:
     python -B -m unittest discover -s tests -v
 
 W2 build succeeded with the stated pin. Use the actual device oracle before claiming AOT semantics or installability. See CHECKPOINT.md.
+
+## W3 build change: automatic clean generation
+
+The build script now regenerates synthetic fixture ELF and AOT C++ from authored `fixtures/aot` and pinned Python generators in **each new build run**, at `build-tools/android-*/generated/aot`. No manual generation in the ignored root `generated/aot` is needed to create an APK; the manual commands above remain useful for authoring/test workflows only. It checks generated source SHA against translation_manifest.json and records `source-sha256.json`, checking no tracked build inputs changed during the run. Explicit manifest versionCode/versionName are required and final aapt badging compared to source package/version. W3 authored version is 3 / 0.3.0.
+
+ZIP packaging uses normalized metadata/order, bounded allowed entries, and strict path/duplicate/native header/DEX naming guards. 15 focused synthetic packager tests passed. Build log and output SHA are evidence, not a claim that repeat signed builds are byte-identical; compare actual artifacts and per-entry contents using the same key, tools and sources. See docs/W3_BUILD_REPRODUCIBILITY.md.

@@ -1,4 +1,4 @@
-"""Bounded, local-only folder-v1 save manager; no commercial save parser."""
+"""Bounded, local-only folder-v1 and flat PSU save manager; no game payload interpreter."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +14,8 @@ import shutil
 import stat
 import sys
 import uuid
+
+import psu_format as psu
 
 MANIFEST = "save-manifest.json"
 FORMAT = "folder-v1"
@@ -126,6 +128,8 @@ class Folder:
     manifest: dict
     payload: dict[str, bytes]
     source_hash: str
+    source_format: str = FORMAT
+    identity_basis: str = "declared_folder_manifest_only"
 
     @property
     def digest(self):
@@ -141,7 +145,12 @@ def detect(source: Path):
     require(not stat.S_ISLNK(st.st_mode) and not getattr(st, "st_file_attributes", 0) & REPARSE,
             "UNSAFE_PATH", "Links and reparse points rejected")
     if not stat.S_ISDIR(st.st_mode):
-        raise SaveError("UNSUPPORTED", "Only folder-v1 is implemented; raw/PSU/MAX/PSV/CBS/save-state are unsupported")
+        check_item(path)
+        if st.st_size < psu.RECORD:
+            raise SaveError("UNSUPPORTED", "No supported structural PSU header")
+        raw = read_bounded(path, psu.MAX_CONTAINER)
+        require(psu.candidate(raw), "UNSUPPORTED", "No supported PSU structure; raw/MAX/PSV/CBS/save-state unsupported")
+        return psu.FORMAT
     if not (path / MANIFEST).exists():
         raise SaveError("UNSUPPORTED", "No folder-v1 manifest; bare exported save folders are not implemented")
     return FORMAT
@@ -149,7 +158,7 @@ def detect(source: Path):
 
 def inspect_folder(source: Path, expected_id: str | None = None):
     source = Path(source)
-    detect(source)
+    require(detect(source) == FORMAT, "UNSUPPORTED", "Expected folder-v1 source")
     source = clean_directory(source)
     if expected_id is not None:
         require(isinstance(expected_id, str) and REGEX_ID.fullmatch(expected_id), "INVALID_ID", "Expected game ID must match AAAA-00000")
@@ -192,6 +201,21 @@ def inspect_folder(source: Path, expected_id: str | None = None):
     manifest = {"format": FORMAT, "game_id": game_id,
                 "entries": sorted(entries, key=lambda e: e["name"])}
     return Folder(manifest, files, sha(raw))
+
+
+def inspect_source(source: Path, expected_id: str | None = None):
+    source = Path(source)
+    if detect(source) == FORMAT:
+        return inspect_folder(source, expected_id)
+    raw = read_bounded(clean_parent_chain(source), psu.MAX_CONTAINER)
+    try:
+        obj = psu.parse(raw, expected_id)
+    except psu.PsuError as exc:
+        raise SaveError(exc.code, str(exc)) from exc
+    entries = [{"name": name, "size": len(data), "sha256": sha(data)}
+               for name, data in sorted(obj.payload.items())]
+    manifest = {"format": FORMAT, "game_id": obj.game_id, "entries": entries}
+    return Folder(manifest, obj.payload, sha(raw), psu.FORMAT, "psu_root_name_only")
 
 
 def slot_name(slot):
@@ -379,6 +403,14 @@ class Store:
     def import_folder(self, source, slot, expected_id):
         require(expected_id is not None, "REGION_UNKNOWN", "Expected game ID is required")
         folder = inspect_folder(Path(source), expected_id)
+        return self._import(folder, slot, expected_id)
+
+    def import_source(self, source, slot, expected_id):
+        require(expected_id is not None, "REGION_UNKNOWN", "Expected game ID is required")
+        folder = inspect_source(Path(source), expected_id)
+        return self._import(folder, slot, expected_id)
+
+    def _import(self, folder, slot, expected_id):
         with self._locked(slot) as location:
             prior = self._pointer(location)
             if prior is not None:
@@ -392,7 +424,9 @@ class Store:
             backup = self._backup(location, prior) if prior is not None else None
             new = self._new_pointer(generation, folder)
             self._atomic_pointer(location, new, prior)
-            return {"pointer": new, "backup": backup, "manifest_source_sha256": folder.source_hash}
+            hash_key = "manifest_source_sha256" if folder.source_format == FORMAT else "source_container_sha256"
+            return {"pointer": new, "backup": backup, hash_key: folder.source_hash,
+                    "source_format": folder.source_format, "identity_basis": folder.identity_basis}
 
     def backup(self, slot):
         with self._locked(slot) as location:
@@ -422,6 +456,38 @@ class Store:
             sync_directory(dest.parent)
             return {"digest": folder.digest, "bytes": sum(map(len, folder.payload.values()))}
 
+    def export_psu(self, slot, destination, root_name):
+        dest = clean_parent_chain(Path(destination))
+        require(not os.path.lexists(dest), "DEST_EXISTS", "Export destination already exists")
+        require(not dest.is_relative_to(self.root), "UNSAFE_PATH", "Destination inside managed store")
+        with self._locked(slot) as location:
+            folder = self._payload(location, self._pointer(location))
+            try:
+                raw = psu.encode(root_name, folder.payload, folder.manifest["game_id"])
+                parsed = psu.parse(raw, folder.manifest["game_id"])
+            except psu.PsuError as exc:
+                raise SaveError(exc.code, str(exc)) from exc
+            require(parsed.payload == folder.payload, "HASH_MISMATCH", "PSU encode roundtrip differs")
+            created = False
+            try:
+                with dest.open("xb") as out:
+                    created = True
+                    self.fault("payload_write")
+                    out.write(raw)
+                    out.flush()
+                    os.fsync(out.fileno())
+                reread = inspect_source(dest, folder.manifest["game_id"])
+                require(reread.digest == folder.digest and reread.payload == folder.payload
+                        and reread.source_hash == sha(raw), "HASH_MISMATCH", "Export PSU readback differs")
+                sync_directory(dest.parent)
+            except BaseException:
+                if created:
+                    dest.unlink()
+                raise
+            return {"digest": folder.digest, "bytes": sum(map(len, folder.payload.values())),
+                    "container_bytes": len(raw), "container_sha256": sha(raw),
+                    "format": psu.FORMAT, "normalized_metadata": True}
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -441,25 +507,33 @@ def main(argv=None):
             p.add_argument("--backup", required=True)
         if cmd == "export":
             p.add_argument("--out", type=Path, required=True)
+            p.add_argument("--format", choices=(FORMAT, "psu"), default=FORMAT)
+            p.add_argument("--root-name", help="Explicit PSU root; metadata normalized, payload preserved")
     args = parser.parse_args(argv)
     try:
         if args.command == "inspect":
-            obj = inspect_folder(args.source, args.expected_id)
-            result = {"format": FORMAT, "game_id": obj.manifest["game_id"], "identity_basis": "declared_folder_manifest_only",
+            obj = inspect_source(args.source, args.expected_id)
+            hash_key = "manifest_source_sha256" if obj.source_format == FORMAT else "source_container_sha256"
+            result = {"format": obj.source_format, "game_id": obj.manifest["game_id"], "identity_basis": obj.identity_basis,
                       "region": "DECLARED_ID_MATCH" if args.expected_id else "DECLARED_ID_UNCHECKED",
-                      "manifest_sha256": obj.digest, "manifest_source_sha256": obj.source_hash,
+                      "manifest_sha256": obj.digest, hash_key: obj.source_hash,
                       "entries": len(obj.payload), "bytes": sum(map(len, obj.payload.values()))}
         else:
             require(args.store is not None, "STORE_REQUIRED", "--store path required")
             store = Store(args.store)
             if args.command == "import":
-                result = store.import_folder(args.source, args.slot, args.expected_id)
+                result = store.import_source(args.source, args.slot, args.expected_id)
             elif args.command == "backup":
                 result = {"backup": store.backup(args.slot)}
             elif args.command == "restore":
                 result = store.restore(args.slot, args.backup)
             elif args.command == "export":
-                result = store.export(args.slot, args.out)
+                if args.format == "psu":
+                    require(args.root_name is not None, "REGION_UNKNOWN", "Explicit PSU root name required")
+                    result = store.export_psu(args.slot, args.out, args.root_name)
+                else:
+                    require(args.root_name is None, "INVALID_ID", "Root name applies only to PSU export")
+                    result = store.export(args.slot, args.out)
             else:
                 result = {"pointer": store.current(args.slot)}
         print(json.dumps({"status": "PASS", "operation": args.command, **result, "in_game_verified": False}, sort_keys=True))

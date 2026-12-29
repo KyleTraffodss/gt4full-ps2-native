@@ -1,0 +1,34 @@
+# W3 PSU flat-save adapter — scoped implementation and test evidence
+
+PASS: synthetic restricted EMS/PSU parser, import/export into the existing folder-v1 transactional store, independent fixture layout checks and payload roundtrip on Windows. BLOCKED / NOT RUN: commercial/user GT4 save fixture, PSP/PSV/MAX/CBS, raw card integration, bare PS2 exported-directory format, non-flat and unsupported PSU metadata/encoding variants, on-device SAF/native game verification. No download of game data or external services used.
+
+## Source evidence and precise scope
+
+Original Ross Ridge mymc is declared public domain in the source headers. Inspected primary sources:
+- https://github.com/ps2dev/mymc/blob/master/ps2save.py (source marker mymc ps2save.py 1.8, 22/01/15; EMS load/save functions): three 512-byte directory entries (root, dot, dotdot), root length includes two dot records, then each file entry and payload followed by alignment to 1024 bytes. Writer pads payload with zero. No container magic/checksum.
+- https://github.com/ps2dev/mymc/blob/master/ps2mc_dir.py (source marker 1.4, 12/10/04; public-domain directory record structure, flag masks and timestamp packing): little-endian mode at 0, length at 4, timestamps at 8/24, cluster and parent entry at 16/20, attr at 32, name begins at 64, record 512 bytes. Actual mymc code decodes the wider name region. This restricted implementation uses at most 32 ASCII bytes and rejects nonzero trailing area. Standard constants cover regular files/directories, exists, permission flags, and 0x0400; hidden, copy-protected, PS1/PocketStation and other unknown flags rejected rather than normalized.
+- https://github.com/PCSX2/myMCpp/blob/master/docs/memcard.md confirms 32-byte directory name field and first offsets; project GPLv3. Only layout facts cross-checked; no GPL implementation copied, no dependency vendored or installed. No exact commit pin necessary for runtime since no external dependency; source markers noted, web inspection of master not pinned upstream build.
+- W1 candidate USA save naming reference remains https://github.com/Nenkai/GT4SaveEditor/issues/1 (BASCUS-97328GAMEDATA reported output name only). Do not follow save attachment. Metadata gate recognizes synthetic TEST-00001 and BA + SCUS/SLUS + five digits + restricted optional uppercase suffix. Other regional names (including BESCES...) rejected REGION_UNKNOWN, not relabeled USA. Declared root ID must exactly match caller's expected ID. Expected target ID should be established via separate local read-only ISO audit. No payload decryption or game semantics tested. A synthetic BASCUS-97328GAMEDATA root with arbitrary bytes is a name matcher fixture, not a GT4 save.
+
+Codec in tools/psu_format.py is stdlib-only original bounded implementation. No filename-extension trust: candidate structural root requires directory/exists flags and count >=2; full parse validates exact entry count, dot/dotdot names (zero lengths), directory vs regular flags, name encoding/aliases/reserved paths, casefold duplicates, size/total, zero name/payload padding, reserved area and exact EOF. Round-up arithmetic uses bounded Python integers. Max payload 8 MiB, 1024 entries, derived bounded container length; unrecognized short files rejected, oversized files fail with OVERSIZE rather than loading unbounded bytes. Structural parser cannot prove payload authenticity because PSU format itself lacks a checksum. Hashes record exact source bytes, canonical per-file payloads and generation integrity.
+
+Conversion uses original W2 folder-v1 canonical manifest and opaque binary payload. Import never mutates source. It intentionally does not preserve source directory entry metadata (timestamps, attributes, root suffix, file order, cluster metadata) in canonical store; export requires explicit new root name verified against stored ID, emits sorted entries and deterministic normalized modes/timestamps (2020-01-01 JST), reports normalized_metadata:true. Payload hashes/bytes verified on readback and independent tests. Do not replace an existing export. This is payload-level roundtrip, not byte-identical original PSU archive or real PS2 in-game preservation. Original PSU remains unchanged. Unsupported metadata/copy-protected flags fail closed. No new generation or active pointer on invalid input. Existing W2 lock/backup/restore and recovery caveats unchanged; no Android claim.
+
+## CLI usage (synthetic example)
+
+    python -B tools/save_manager.py inspect <local-fixture.psu> --expected-id TEST-00001
+    python -B tools/save_manager.py --store <private-store> import <local-fixture.psu> --slot A --expected-id TEST-00001
+    python -B tools/save_manager.py --store <private-store> export --slot A --out <new-folder>
+    python -B tools/save_manager.py --store <private-store> export --slot A --out <new-file.psu> --format psu --root-name TEST-00001
+
+For synthetic NTSC-U metadata test, BASCUS-97328GAMEDATA only names the candidate; SCUS-97328 expectation is required. CLI always in_game_verified:false. All recognized PSU headers must pass full parse before inspection/import succeeds. No save fixture or private data stored in source control.
+
+## Actual test evidence
+
+Windows laptop exact project the project checkout, Python 3.14.7. Test command python -B -m unittest discover -s tests -p test_psu_format.py -v:
+- First run 8/8 PASS 2.247s, exit 0.
+- After stricter rejection of copy-protected/hidden entry flags, rerun 8/8 PASS 2.204s, exit 0.
+- Tests independently write known numeric directory offsets/flags (not using codec encoder for input fixture), inspect produced archive manually, include payload lengths 0,1,1023,1024,1025; deterministic export despite insertion order; source hash/mtime unchanged; two slots and backup/restore; normalized output differs from original container but exact payload roundtrip; structural region tests; truncated/oversize count and lengths, unknown flags/metadata, nested directories, invalid dot, nonzero padding, duplicate/unsafe names, trailing bytes, existing target; invalid import preserves current slot; injected ENOSPC export cleans its owned output; real CLI inspect/import/export subprocess and explicit root rejection.
+- Existing W2 python -B -m unittest discover -s tests -p test_save_manager.py -v: 25 cases, 24 PASS and 1 SKIP (actual link creation unavailable errno=22), 3.917s, exit 0, before final flag tightening (W2 tests use non-PSU paths; parent full integration rerun pending). Not 25 passes.
+
+No external tool interoperability test with mymc/PS2 hardware in this wave; independent offset fixture and manual output decoder are narrower evidence. Further gates: real authorized save and raw card parser/ECC/FAT oracle, compressed variants with verified formats and strict bounds, Android storage/lifecycle, device actual save runtime. Preserve input and do not claim 100% completion or that any actual GT4 save loads.

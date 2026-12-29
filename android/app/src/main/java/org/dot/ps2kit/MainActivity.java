@@ -2,6 +2,12 @@ package org.dot.ps2kit;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.UriPermission;
+import android.provider.DocumentsContract;
+import android.widget.EditText;
+import android.text.InputType;
+import java.util.ArrayList;
+import java.util.List;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -45,13 +51,19 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
-    private static final int PICK=2045;
+    private static final int PICK_TREE=2045;
     private static final int[] HEIGHT={480,540,720,1080};
     private static final int[] WIDTH={854,960,1280,1920};
     private static final int BG=Color.rgb(20,28,40), FG=Color.rgb(233,239,245), ACCENT=Color.rgb(53,202,181);
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Handler ui=new Handler(Looper.getMainLooper());
-    private TextView report, metadata;
+    private TextView report, metadata, storageStatus, saveStatus;
+    private Spinner gamePicker, savePicker;
+    private EditText slotInput, expectedInput, backupInput;
+    private SharedTree sharedTree;
+    private AndroidSaveStore saveStore;
+    private boolean storageBusy;
+    private final List<Button> storageButtons=new ArrayList<>();
     private Button run;
     private DiagnosticView diagnostic;
     private volatile boolean ended=false;
@@ -90,13 +102,136 @@ public final class MainActivity extends Activity {
             @Override public void onItemSelected(AdapterView<?> parent,View view,int pos,long id){diagnostic.resize(pos);}
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });
-        layout.addView(label("Local input inspection",20));
-        Button choose=new Button(this);choose.setText("Inspect file metadata (read-only)");layout.addView(choose);
-        metadata=label("No file selected. No ISO execution or save import implemented.",14);layout.addView(metadata);
-        choose.setOnClickListener(v->{
-            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            try{startActivityForResult(i,PICK);}catch(Exception e){metadata.setText("FAIL · file picker unavailable: "+e);}
+        layout.addView(label("Shared storage",20));
+        layout.addView(label("Internal storage / GT4 native / game and savegame. Create or select the GT4 native folder using the Android folder picker. Only that folder is authorized; no root or Android/data access.",14));
+        addStorageButton(layout,"Choose GT4 native folder",()->chooseTree());
+        addStorageButton(layout,"Refresh folder listings",()->loadFolder(null,0,false));
+        storageStatus=label("No shared folder selected.",14);layout.addView(storageStatus);
+        layout.addView(label("Game input (read-only)",20));
+        gamePicker=new Spinner(this);layout.addView(gamePicker);
+        addStorageButton(layout,"Inspect selected game file",()->inspectGame());
+        metadata=label("No file selected. No ISO execution or retail game compatibility claim.",14);layout.addView(metadata);
+        layout.addView(label("Save slots",20));
+        layout.addView(label("Select a save directory inside savegame. Imported data uses app-private slots. Game ID is your expected identity, not a proof of completion or a game-specific checksum.",14));
+        savePicker=new Spinner(this);layout.addView(savePicker);
+        slotInput=input(layout,"Slot ID","slot1");
+        expectedInput=input(layout,"Expected saved-game ID","SCUS-97328");
+        backupInput=input(layout,"Backup UUID","");
+        saveStatus=label("No operation performed.",14);saveStatus.setTextIsSelectable(true);layout.addView(saveStatus);
+        addStorageButton(layout,"Import selected save folder",()->{
+            SharedTree.Entry source=selected(savePicker);
+            if(source==null){saveStatus.setText("Select a save directory first.");return;}
+            final String slot=slotInput.getText().toString(),expected=expectedInput.getText().toString();
+            performSave(()->saveStore().importSave(source.uri,slot,expected),false);
+        });
+        addStorageButton(layout,"Export slot to savegame folder",()->{
+            if(sharedTree==null){saveStatus.setText("Authorize GT4 native first.");return;}
+            final Uri destination=sharedTree.savegame();final String slot=slotInput.getText().toString();
+            performSave(()->saveStore().exportSave(slot,destination),false);
+        });
+        addStorageButton(layout,"Inspect slot",()->{
+            final String slot=slotInput.getText().toString();performSave(()->saveStore().current(slot),false);
+        });
+        addStorageButton(layout,"Create backup",()->{
+            final String slot=slotInput.getText().toString();performSave(()->saveStore().backup(slot),true);
+        });
+        addStorageButton(layout,"Restore selected backup UUID",()->{
+            final String slot=slotInput.getText().toString(),backup=backupInput.getText().toString();
+            new android.app.AlertDialog.Builder(this).setTitle("Restore backup").setMessage("Replace the current slot pointer with the verified backup "+backup+"? Source files are not changed.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Restore",(d,w)->performSave(()->saveStore().restore(slot,backup),false)).show();
+        });
+        addStorageButton(layout,"Create synthetic TEST-00001 fixture slot",()->performSave(()->saveStore().createFixture("fixture"),false));
+        addStorageButton(layout,"Run isolated synthetic save self-test",()->performSave(()->saveStore().selfTest(),false));
+        String saved= getPreferences(MODE_PRIVATE).getString("shared-tree",null);
+        if(saved!=null)loadFolder(Uri.parse(saved),0,false);
+    }
+    private Button addStorageButton(LinearLayout layout,String title,Runnable action){
+        Button b=new Button(this);b.setText(title);b.setOnClickListener(v->{if(!storageBusy)action.run();});layout.addView(b);storageButtons.add(b);return b;
+    }
+    private EditText input(LinearLayout layout,String title,String initial){
+        layout.addView(label(title,13));EditText field=new EditText(this);
+        field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);field.setSingleLine();field.setText(initial);layout.addView(field);return field;
+    }
+    private void setStorageBusy(boolean busy){
+        storageBusy=busy;for(Button b:storageButtons)b.setEnabled(!busy);
+    }
+    private SharedTree.Entry selected(Spinner s){
+        Object item=s.getSelectedItem();return item instanceof SharedTree.Entry?(SharedTree.Entry)item:null;
+    }
+    private void replaceItems(Spinner s,List<SharedTree.Entry> items){
+        ArrayAdapter<SharedTree.Entry> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,items);s.setAdapter(a);
+    }
+    private void chooseTree(){
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION|Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        i.putExtra(DocumentsContract.EXTRA_INITIAL_URI,SharedTree.hint());
+        try{startActivityForResult(i,PICK_TREE);}catch(Exception e){storageStatus.setText("FAIL - folder picker unavailable: "+e);}
+    }
+    private boolean persistedReadWrite(Uri uri){
+        for(UriPermission p:getContentResolver().getPersistedUriPermissions())
+            if(uri.equals(p.getUri())&&p.isReadPermission()&&p.isWritePermission())return true;
+        return false;
+    }
+    private void loadFolder(Uri chosen,int returnedFlags,boolean newlySelected){
+        if(storageBusy)return;
+        final Uri tree=chosen==null?(sharedTree==null?null:sharedTree.tree()):chosen;
+        if(tree==null){storageStatus.setText("Choose GT4 native first.");return;}
+        setStorageBusy(true);storageStatus.setText("Checking selected folder and its two child directories.");
+        worker.execute(()->{
+            SharedTree candidate=null;List<SharedTree.Entry> games=new ArrayList<>(),saves=new ArrayList<>();
+            String result;boolean acquired=false;
+            try{
+                if(!SharedTree.isExpected(tree))throw new IOException("Only the internal shared GT4 native folder may be selected");
+                if(newlySelected&&!persistedReadWrite(tree)){
+                    int grants=returnedFlags&(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    if(grants!=(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION))throw new SecurityException("Read and write tree permissions required");
+                    getContentResolver().takePersistableUriPermission(tree,grants);acquired=true;
+                }
+                if(!persistedReadWrite(tree))throw new SecurityException("Persistent folder grant unavailable; select GT4 native again");
+                SharedTree t=new SharedTree(this,tree);
+                for(SharedTree.Entry e:t.list(t.game()))if(!DocumentsContract.Document.MIME_TYPE_DIR.equals(e.mime))games.add(e);
+                for(SharedTree.Entry e:t.list(t.savegame()))if(DocumentsContract.Document.MIME_TYPE_DIR.equals(e.mime))saves.add(e);
+                candidate=t;
+                result="FOLDER READY: GT4 native / game ("+games.size()+" files), savegame ("+saves.size()+" directories). Refresh after adding files.";
+            }catch(Exception e){
+                if(acquired){try{getContentResolver().releasePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);}catch(Exception ignored){}}
+                result="FAIL - folder access: "+e;
+            }
+            final SharedTree valid=candidate;final String message=result;
+            ui.post(()->{if(!ended){
+                if(valid!=null){sharedTree=valid;getPreferences(MODE_PRIVATE).edit().putString("shared-tree",valid.tree().toString()).apply();replaceItems(gamePicker,games);replaceItems(savePicker,saves);}
+                else{sharedTree=null;replaceItems(gamePicker,new ArrayList<>());replaceItems(savePicker,new ArrayList<>());}
+                storageStatus.setText(message);setStorageBusy(false);
+            }});
+        });
+    }
+    private void inspectGame(){
+        SharedTree.Entry e=selected(gamePicker);
+        if(sharedTree==null||e==null){metadata.setText("Choose GT4 native and a game file first.");return;}
+        setStorageBusy(true);metadata.setText("Checking selected game metadata and read-only access.");
+        worker.execute(()->{
+            String access;
+            try(InputStream in=getContentResolver().openInputStream(e.uri)){
+                access=in==null?"FAIL - null input stream":"OPEN OK - "+(in.read()==-1?"empty stream":"one byte readable");
+            }catch(Exception problem){access="FAIL - "+problem;}
+            final String message="Metadata only: "+e.name+"\nSize (bytes): "+(e.size<0?"unknown":e.size)+"\nMIME: "+e.mime+"\n"+access+"\nNo data copied or changed; serial and compatibility not verified.";
+            ui.post(()->{if(!ended){metadata.setText(message);setStorageBusy(false);}});
+        });
+    }
+    private interface SaveOperation {String run() throws Exception;}
+    private AndroidSaveStore saveStore() throws Exception{
+        if(saveStore==null)saveStore=new AndroidSaveStore(this);return saveStore;
+    }
+    private void performSave(SaveOperation operation,boolean fillBackup){
+        if(storageBusy)return;
+        setStorageBusy(true);saveStatus.setText("RUNNING - save operation");
+        worker.execute(()->{
+            String outcome;boolean success=false;
+            try{outcome=operation.run();if(outcome==null||outcome.isEmpty())throw new IOException("Empty save result");success=true;}
+            catch(Exception e){outcome="FAIL - "+e;}
+            final String result=outcome;final boolean ok=success;
+            ui.post(()->{if(!ended){saveStatus.setText(result);if(ok&&fillBackup)backupInput.setText(result);setStorageBusy(false);}});
         });
     }
     private static final int MAX_REPORT_BYTES=1024*1024;
@@ -174,26 +309,8 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if(request!=PICK||result!=RESULT_OK||data==null||data.getData()==null)return;
-        Uri selected=data.getData();
-        metadata.setText("Reading metadata and testing read-only access…");
-        worker.execute(()->{
-            String name="unknown",size="unknown",type="unknown",access;
-            try{
-                type=getContentResolver().getType(selected);
-                try(Cursor c=getContentResolver().query(selected,new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE},null,null,null)){
-                    if(c!=null&&c.moveToFirst()){
-                        if(!c.isNull(0))name=c.getString(0);
-                        if(!c.isNull(1))size=Long.toString(c.getLong(1));
-                    }
-                }
-                try(InputStream in=getContentResolver().openInputStream(selected)){
-                    access=in==null?"FAIL · null input stream":"OPEN OK · "+(in.read()==-1?"empty stream":"one byte readable");
-                }
-            }catch(Exception e){access="FAIL · "+e.getClass().getSimpleName()+": "+e.getMessage();}
-            String text="Metadata only: "+name+"\nSize (bytes): "+size+"\nMIME: "+type+"\n"+access+"\nNot a format, region, or compatibility check. No data copied or changed.";
-            ui.post(()->{if(!ended)metadata.setText(text);});
-        });
+        if(request!=PICK_TREE||result!=RESULT_OK||data==null||data.getData()==null)return;
+        loadFolder(data.getData(),data.getFlags(),true);
     }
     @Override protected void onResume(){super.onResume();if(diagnostic!=null)diagnostic.start();}
     @Override protected void onPause(){if(diagnostic!=null)diagnostic.stop();super.onPause();}

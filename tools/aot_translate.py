@@ -5,6 +5,7 @@ import json
 import re
 import struct
 from pathlib import Path
+from build_aot_fixture import strict_json, bounded_read, plain, invalidate, atomic_write, json_bytes, MAX_FIXTURES, MAX_JSON, MAX_TOTAL_WORDS, valid_ident
 
 TEXT=0x00100000
 DATA=0x00200000
@@ -23,7 +24,7 @@ def parse_elf(b):
     ct,co,cv,cp,cf,cm,cflags,ca=segs[0]
     dt,do,dv,dp,df,dm,dflags,da=segs[1]
     if (ct,co,cv,cp,cflags,ca)!=(1,4096,TEXT,TEXT,5,4096) or cf!=cm or cf%4 or not 4<=cf<=65536: raise ValueError("invalid RX segment")
-    if (dt,dv,dp,df,dm,dflags,da)!=(1,DATA,DATA,SIZE,SIZE,6,4096) or do!=(co+cf+4095)&~4095 or do+df!=len(b): raise ValueError("invalid RW segment")
+    if (dt,dv,dp,df,dm,dflags,da)!=(1,DATA,DATA,SIZE,SIZE,6,4096) or do!=((co+cf+4095)&~4095) or do+df!=len(b): raise ValueError("invalid RW segment")
     if co+cf>do or any(b[116:co]) or any(b[co+cf:do]): raise ValueError("invalid padding or overlap")
     return list(struct.unpack_from("<"+"I"*(cf//4),b,co)),b[do:do+df]
 
@@ -97,7 +98,7 @@ def emit(id,idx,words,regs,data):
                 if decoded[i+1][0] in CONTROL:raise Reject(pc+4,words[i+1],"CONTROL_IN_DELAY_SLOT")
                 dest=arg[2] if name in {"BEQ","BNE"} else arg if name in {"J","JAL"} else None
                 if dest is not None and not target(dest):raise Reject(pc,words[i],"STATIC_TARGET_UNMAPPED")
-        lines=[f"std::string run_{idx}(){{"]+setup+["u64 indirect=0; bool taken=false;",f"goto {label(TEXT)};"]
+        lines=[f"std::string run_{idx}(){{"]+setup+["u64 indirect=0; u32 indirect_pc=0; bool taken=false;",f"goto {label(TEXT)};"]
         def jump(pc):
             return f"goto {label(pc)};" if target(pc) else f's.fail("FALLTHROUGH_UNMAPPED",{pc}u);goto fault;'
         for i,(name,arg) in enumerate(decoded):
@@ -111,16 +112,18 @@ def emit(id,idx,words,regs,data):
             if name in ("BEQ","BNE"):
                 a,b,dest=arg; cmp="==" if name=="BEQ" else "!="
                 lines.append(f"taken=s.get({a}){cmp}s.get({b});")
-            elif name=="JR": lines.append(f"indirect=s.get({arg});")
+            elif name=="JR": lines.append(f"indirect=s.get({arg}); indirect_pc={pc}u;")
             elif name=="JAL":lines.append(f"s.set(31,{pc+8}u);")
             lines.extend([f"if(!s.tick({pc+4}u))goto fault;",d])
             if name in ("BEQ","BNE"):lines.extend(["if(taken){"+jump(dest)+"}",jump(pc+8)])
             elif name=="JR":
                 lines.append(f"if(indirect==RET)return record(\"{id}\",s,\"ok\");")
-                lines.append("switch(indirect){")
-                lines += [f"case {p}u: goto {label(p)};" for p in range(TEXT,end,4)]
-                lines.append(f'default:s.fail("INDIRECT_TARGET_UNMAPPED",{pc}u);goto fault;}}')
+                lines.append("goto dispatch_indirect;")
             else: lines.append(jump(arg))
+        if any(n=="JR" for n,_ in decoded):
+            lines.append("dispatch_indirect: switch(indirect){")
+            lines += [f"case {p}u: goto {label(p)};" for p in range(TEXT,end,4)]
+            lines.append('default:s.fail("INDIRECT_TARGET_UNMAPPED",indirect_pc);goto fault;}')
         lines += [f'fault:return record("{id}",s,"fault");','}']
         return "\n".join(lines),{"id":id,"status":"translated","instructions":names}
     except Reject as e:
@@ -131,17 +134,22 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--input-dir",type=Path,required=True);p.add_argument("--out",type=Path,required=True)
     a=p.parse_args()
-    raw=(a.input_dir/"fixture_manifest.json").read_bytes();m=json.loads(raw)
-    if m.get("schema")!=SCHEMA or m.get("fixture_count")!=len(m["fixtures"]) or not m["fixtures"]:raise ValueError("bad fixture manifest")
-    preamble=(ROOT/"runtime/aot/runtime_preamble.inc").read_text(encoding="utf-8")
-    source=[preamble]; report=[]; ids=set()
+    plain(a.out).mkdir(exist_ok=True,parents=True)
+    for name in ("translation_manifest.json","aot_suite.cpp"): invalidate(a.out/name)
+    raw=bounded_read(a.input_dir/"fixture_manifest.json",MAX_JSON);m=strict_json(raw)
+    if m.get("schema")!=SCHEMA or type(m.get("fixture_count")) is not int or not isinstance(m["fixtures"],list) or m["fixture_count"]!=len(m["fixtures"]) or not 0<len(m["fixtures"])<=MAX_FIXTURES:raise ValueError("bad fixture manifest")
+    preamble_raw=(ROOT/"runtime/aot/runtime_preamble.inc").read_bytes()
+    preamble=preamble_raw.decode("utf-8")
+    source=[preamble]; report=[]; ids=set(); total_words=0
     for i,f in enumerate(m["fixtures"]):
         ident=f["id"]
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",ident) or ident in ids or f["elf"]!=ident+".elf":raise ValueError("invalid fixture ID/path")
-        ids.add(ident)
-        rawelf=(a.input_dir/f["elf"]).read_bytes()
+        if not valid_ident(ident) or ident.casefold() in ids or f["elf"]!=ident+".elf":raise ValueError("invalid fixture ID/path")
+        ids.add(ident.casefold())
+        rawelf=bounded_read(a.input_dir/f["elf"], 4096+65536+4096)
         if sha(rawelf)!=f["elf_sha256"]:raise ValueError("fixture hash mismatch")
         words,data=parse_elf(rawelf)
+        total_words+=len(words)
+        if total_words>MAX_TOTAL_WORDS: raise ValueError('total instruction budget exceeded')
         if len(f["initial_regs"])!=32 or not all(re.fullmatch(r"[a-f0-9]{16}",v) for v in f["initial_regs"]):raise ValueError("invalid init regs")
         regs=[int(v,16) for v in f["initial_regs"]]
         if regs[0]:raise ValueError("nonzero r0")
@@ -152,7 +160,7 @@ def main():
     source+=['j+="]}";return j;}();return out.c_str();','}']
     a.out.mkdir(exist_ok=True,parents=True)
     payload=("\n".join(source)+"\n").encode("utf-8")
-    (a.out/"aot_suite.cpp").write_bytes(payload)
-    (a.out/"translation_manifest.json").write_text(json.dumps({"schema":SCHEMA,"input_manifest_sha256":sha(raw),"translator_sha256":sha(Path(__file__).read_bytes()),"runtime_sha256":sha(preamble.encode()),"cpp_sha256":sha(payload),"fixtures":report},indent=2,sort_keys=True)+"\n",encoding="utf-8")
+    atomic_write(a.out/"aot_suite.cpp",payload)
+    atomic_write(a.out/"translation_manifest.json",json_bytes({"schema":SCHEMA,"input_manifest_sha256":sha(raw),"translator_sha256":sha(Path(__file__).read_bytes()),"runtime_sha256":sha(preamble_raw),"cpp_sha256":sha(payload),"fixtures":report}))
     print(f"{len(report)} fixtures: {sum(e['status']=='translated' for e in report)} translated, {sum(e['status']=='rejected' for e in report)} rejected")
 if __name__=="__main__":main()

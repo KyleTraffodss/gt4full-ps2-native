@@ -12,7 +12,7 @@ final class DiagnosticMetrics {
     static final long TARGET_NS = 900_000_000_000L;
     static final int MAX_SAMPLES = 120_000;
     private final long startNs, deadlineNs;
-    private final int width, height, sampleLimit;
+    private final int width, height, sampleLimit, targetFps;
     private final Series callbacks, drawIntervals, drawWork, inputDelay;
     private long lastCallback = -1, lastDraw = -1, lastInputUptimeMs = -1;
     private long callbackCount, drawCount, inputEvents, coalescedInputs, invalidInputs, undrawnInputs;
@@ -21,12 +21,20 @@ final class DiagnosticMetrics {
     private Summary callbackSummary, drawIntervalSummary, drawWorkSummary, inputSummary;
 
     DiagnosticMetrics(long startNs, int width, int height) {
-        this(startNs, width, height, TARGET_NS, MAX_SAMPLES);
+        this(startNs, width, height, TARGET_NS, MAX_SAMPLES, 30);
+    }
+
+    DiagnosticMetrics(long startNs, int width, int height, int fps) {
+        this(startNs, width, height, TARGET_NS, MAX_SAMPLES, fps);
     }
 
     // Short bounded durations and sample capacity are injectable for the host-only tests.
     DiagnosticMetrics(long startNs, int width, int height, long durationNs, int limit) {
-        if (startNs < 0 || width <= 0 || height <= 0 || durationNs <= 0 ||
+        this(startNs, width, height, durationNs, limit, 30);
+    }
+
+    DiagnosticMetrics(long startNs, int width, int height, long durationNs, int limit, int fps) {
+        if ((fps != 30 && fps != 60) || startNs < 0 || width <= 0 || height <= 0 || durationNs <= 0 ||
                 durationNs > TARGET_NS || startNs > Long.MAX_VALUE - durationNs ||
                 limit <= 0 || limit > MAX_SAMPLES)
             throw new IllegalArgumentException("Invalid profile bounds");
@@ -35,6 +43,7 @@ final class DiagnosticMetrics {
         this.width = width;
         this.height = height;
         this.sampleLimit = limit;
+        this.targetFps = fps;
         callbacks = new Series(limit, 0x3184b7cb38c9980bL);
         drawIntervals = new Series(limit, 0x4cb203651cd86083L);
         drawWork = new Series(limit, 0x46b5ed27ba8da19dL);
@@ -115,8 +124,8 @@ final class DiagnosticMetrics {
         summarize();
         StringBuilder s = new StringBuilder();
         s.append(status.toUpperCase(Locale.US)).append(" - ").append(reason).append('\n');
-        s.append(String.format(Locale.US, "%dx%d logical buffer | %.2fs elapsed | %d callbacks, %d draw invocations\n",
-                width, height, (endNs - startNs) / 1e9, callbackCount, drawCount));
+        s.append(String.format(Locale.US, "%dx%d logical buffer | %d FPS app cap | %.2fs elapsed | %d paced callbacks, %d diagnostic draws\n",
+                width, height, targetFps, (endNs - startNs) / 1e9, callbackCount, drawCount));
         s.append("Callback arrivals: ").append(callbackSummary.intervalText()).append('\n');
         s.append("Draw arrivals: ").append(drawIntervalSummary.intervalText()).append('\n');
         s.append("Draw work (CPU-side elapsed): ").append(drawWorkSummary.durationText()).append('\n');
@@ -133,6 +142,8 @@ final class DiagnosticMetrics {
         s.append("\"target_ms\":").append(number((deadlineNs - startNs) / 1e6)).append(',');
         s.append("\"elapsed_ms\":").append(number((endNs - startNs) / 1e6)).append(',');
         s.append("\"logical_width\":").append(width).append(",\"logical_height\":").append(height).append(',');
+        s.append("\"target_fps\":").append(targetFps).append(',');
+        s.append("\"counter_scope\":\"accepted paced callbacks and actual diagnostic draw invocations, not all display vsyncs or cached UI reblits\",");
         s.append("\"sample_limit_per_series\":").append(sampleLimit).append(',');
         s.append("\"callback_count\":").append(callbackCount).append(",\"draw_count\":").append(drawCount).append(',');
         s.append("\"input_events\":").append(inputEvents).append(",\"input_coalesced\":").append(coalescedInputs);

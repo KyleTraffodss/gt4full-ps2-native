@@ -22,6 +22,7 @@ import android.os.Build;
 import android.view.WindowInsets;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.view.Choreographer;
@@ -70,7 +71,11 @@ public final class MainActivity extends Activity {
     private ScrollView pageScroll;
     private TextView banner, report, reportExportStatus, metadata, storageStatus, saveStatus;
     private ProgressBar busyIndicator;
-    private int currentPage=CPU_PAGE, logicalResolution=0;
+    private int currentPage=CPU_PAGE, logicalResolution=0, targetFps=FramePacer.DEFAULT_FPS;
+    private final ThermalGuard thermalGuard=new ThermalGuard(false);
+    private Api29ThermalMonitor thermalMonitor;
+    private TextView thermalStatus;
+    private Button thermalResume;
     private boolean resumed,windowFocused,gpuMode,gpuResumed,canvasRunning;
     private boolean pickerPending,nativeBusy,libraryLoading=true;
     private String storageWork="";
@@ -102,7 +107,12 @@ public final class MainActivity extends Activity {
         getWindow().setBackgroundDrawable(new ColorDrawable(BG));
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
+        if(getSharedPreferences("diagnostic-thermal",MODE_PRIVATE).getBoolean("paused",false))
+            thermalGuard.restorePause();
         if(state!=null){
+            int cap=state.getInt("target-fps",FramePacer.DEFAULT_FPS);
+            if(FramePacer.validFps(cap))targetFps=cap;
+            if(state.getBoolean("thermal-paused",false))thermalGuard.restorePause();
             currentPage=Math.max(CPU_PAGE,Math.min(RENDER_PAGE,state.getInt("page",CPU_PAGE)));
             logicalResolution=Math.max(0,Math.min(HEIGHT.length-1,state.getInt("resolution",0)));
             gpuMode=state.getBoolean("gpu-mode",false);
@@ -147,7 +157,7 @@ public final class MainActivity extends Activity {
         }
         buildCpuPage(pages[CPU_PAGE]);buildStoragePage(pages[STORAGE_PAGE]);
         buildSavesPage(pages[SAVES_PAGE]);buildRenderPage(pages[RENDER_PAGE]);
-        selectPage(currentPage);
+        updateThermalUi();selectPage(currentPage);
 
         // Native library preparation/report reading cannot block first layout.
         // Native and storage operations use the same serial background worker.
@@ -254,6 +264,13 @@ public final class MainActivity extends Activity {
     private void buildRenderPage(LinearLayout layout){
         layout.addView(label("Independent renderer diagnostics",21));
         layout.addView(label("These renderers draw original synthetic diagnostics only; neither is PS2 Graphics Synthesizer or a retail game.",14));
+        thermalStatus=label("Thermal status: waiting for Android.",13);
+        thermalStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        layout.addView(thermalStatus);
+        thermalResume=new Button(this);thermalResume.setAllCaps(false);
+        thermalResume.setText("Resume diagnostics after cooling");
+        thermalResume.setOnClickListener(v->manualThermalResume());
+        layout.addView(thermalResume);thermalResume.setVisibility(View.GONE);
         LinearLayout modes=new LinearLayout(this);modes.setOrientation(LinearLayout.HORIZONTAL);
         canvasModeButton=new Button(this);canvasModeButton.setText("Java Canvas");
         gpuModeButton=new Button(this);gpuModeButton.setText("GLES diagnostic");
@@ -261,6 +278,17 @@ public final class MainActivity extends Activity {
         modes.addView(gpuModeButton,new LinearLayout.LayoutParams(0,-2,1));layout.addView(modes);
         canvasModeButton.setOnClickListener(v->chooseRenderer(false));
         gpuModeButton.setOnClickListener(v->chooseRenderer(true));
+        Spinner frameCap=new Spinner(this);
+        ArrayAdapter<String> capAdapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"30 FPS cap (default)","60 FPS cap"});
+        frameCap.setAdapter(capAdapter);frameCap.setSelection(targetFps==60?1:0);
+        frameCap.setContentDescription("Diagnostic frame cap");layout.addView(frameCap);
+        frameCap.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(AdapterView<?> parent,View view,int pos,long id){
+                if(pos==0||pos==1)setFrameCap(pos==1?60:30);
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent){}
+        });
         Spinner quality=new Spinner(this);
         ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"854 x 480","960 x 540","1280 x 720","1920 x 1080"});
         quality.setAdapter(adapter);quality.setSelection(logicalResolution);layout.addView(quality);
@@ -270,15 +298,15 @@ public final class MainActivity extends Activity {
                 if(pos<0||pos>=HEIGHT.length)return;
                 logicalResolution=pos;
                 if(diagnostic!=null&&!gpuMode&&currentPage==RENDER_PAGE&&canvasRunning)diagnostic.resize(pos);
-                if(gpuDiagnostic!=null&&gpuMode)gpuDiagnostic.setLogicalHeight(HEIGHT[pos]);
+                if(gpuDiagnostic!=null&&gpuMode&&gpuResumed)gpuDiagnostic.setLogicalHeight(HEIGHT[pos]);
             }
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });
         canvasPanel=new LinearLayout(this);canvasPanel.setOrientation(LinearLayout.VERTICAL);layout.addView(canvasPanel);
         canvasPanel.addView(label("Canvas logical buffer and touch/gamepad diagnostic.",14));
-        diagnostic=new DiagnosticView();
+        diagnostic=new DiagnosticView();diagnostic.setTargetFps(targetFps);
         canvasPanel.addView(diagnostic,new LinearLayout.LayoutParams(-1,dp(285)));
-        canvasPanel.addView(label("Profile: keep the Canvas mostly visible and app in foreground for 15 minutes. Callback/draw arrival intervals and CPU elapsed work, not GPU timing or presentation FPS.",13));
+        canvasPanel.addView(label("Profile: keep the Canvas mostly visible and app in foreground for 15 minutes. Paced callback/draw arrivals and CPU elapsed work, not GPU timing or presentation FPS. A thermal pause interrupts the profile.",13));
         LinearLayout profileButtons=new LinearLayout(this);profileButtons.setOrientation(LinearLayout.HORIZONTAL);
         profileStart=new Button(this);profileStart.setText("Start 15 min");
         profileCancel=new Button(this);profileCancel.setText("Cancel profile");profileCancel.setEnabled(false);
@@ -322,19 +350,109 @@ public final class MainActivity extends Activity {
         canvasModeButton.setSelected(!gpuMode);canvasModeButton.setAlpha(gpuMode?.68f:1f);
         gpuModeButton.setSelected(gpuMode);gpuModeButton.setAlpha(gpuMode?1f:.68f);
     }
+    private void setFrameCap(int fps){
+        if(!FramePacer.validFps(fps)||targetFps==fps)return;
+        targetFps=fps;
+        if(diagnostic!=null)diagnostic.setTargetFps(fps);
+        if(gpuDiagnostic!=null)gpuDiagnostic.setTargetFps(fps);
+    }
+    private void storeThermalPause(){
+        getSharedPreferences("diagnostic-thermal",MODE_PRIVATE).edit()
+                .putBoolean("paused",thermalGuard.paused()).apply();
+    }
+    private void updateThermalUi(){
+        if(thermalStatus==null||thermalResume==null)return;
+        String text="Thermal status: "+thermalGuard.statusName()+". ";
+        if(thermalGuard.paused()){
+            text+="Rendering paused. "+(thermalGuard.mayResume()
+                    ?"Below SEVERE; manually resume when ready."
+                    :"Wait until Android reports below SEVERE. No automatic restart.");
+        }else if(thermalGuard.status()==ThermalGuard.UNKNOWN){
+            text+="Thermal monitoring unavailable; use low cap and stop if device heats up.";
+        }else text+="SEVERE or worse stops diagnostics.";
+        if(!text.contentEquals(thermalStatus.getText()))thermalStatus.setText(text);
+        thermalResume.setVisibility(thermalGuard.paused()?View.VISIBLE:View.GONE);
+        thermalResume.setEnabled(resumed&&thermalGuard.mayResume());
+        if(profileStart!=null&&diagnostic!=null&&diagnostic.profile==null&&!diagnostic.profileFinishing)
+            profileStart.setEnabled(thermalGuard.mayRender());
+    }
+    private void thermalChanged(int status){
+        if(ended)return;
+        boolean wasPaused=thermalGuard.paused();
+        thermalGuard.update(status);
+        if(thermalGuard.paused()){
+            if(diagnostic!=null&&diagnostic.profile!=null)
+                diagnostic.finishProfile("interrupted","Thermal guard: Android status "+thermalGuard.statusName());
+            stopRenderers();
+        }
+        if(wasPaused!=thermalGuard.paused())storeThermalPause();
+        updateThermalUi();syncRenderState();
+    }
+    private void manualThermalResume(){
+        if(!resumed||thermalMonitor==null)return;
+        // Read the current OS status again at the user's action. An old
+        // below-SEVERE callback or unavailable status cannot clear the latch.
+        thermalChanged(thermalMonitor.current());
+        if(!thermalGuard.resume())return;
+        storeThermalPause();updateThermalUi();syncRenderState();
+    }
+    private void startThermalMonitor(){
+        if(Build.VERSION.SDK_INT<29){thermalChanged(ThermalGuard.UNKNOWN);return;}
+        try{
+            PowerManager manager=(PowerManager)getSystemService(POWER_SERVICE);
+            if(manager==null){thermalChanged(ThermalGuard.UNKNOWN);return;}
+            Api29ThermalMonitor next=new Api29ThermalMonitor(manager);
+            thermalMonitor=next;
+            // A synchronous read before registering the listener prevents a
+            // render from briefly starting on an already-hot device.
+            int initial=next.current();
+            thermalGuard.update(initial);
+            if(thermalGuard.paused())storeThermalPause();
+            next.start();thermalChanged(next.current());
+        }catch(RuntimeException|LinkageError unavailable){
+            stopThermalMonitor();thermalChanged(ThermalGuard.UNKNOWN);
+        }
+    }
+    private void stopThermalMonitor(){
+        Api29ThermalMonitor prior=thermalMonitor;thermalMonitor=null;
+        if(prior!=null)prior.stop();
+    }
+    // Class only instantiated on API 29+. Keep API-specific symbols out of
+    // the ordinary API 28 lifecycle path.
+    private final class Api29ThermalMonitor{
+        final PowerManager manager;
+        final PowerManager.OnThermalStatusChangedListener listener;
+        boolean registered;
+        Api29ThermalMonitor(PowerManager value){
+            manager=value;listener=status->{if(resumed&&!ended&&thermalMonitor==this)thermalChanged(status);};
+        }
+        int current(){
+            try{return manager.getCurrentThermalStatus();}
+            catch(RuntimeException|LinkageError unavailable){return ThermalGuard.UNKNOWN;}
+        }
+        void start(){
+            manager.addThermalStatusListener(getMainExecutor(),listener);registered=true;
+        }
+        void stop(){
+            if(!registered)return;
+            registered=false;
+            try{manager.removeThermalStatusListener(listener);}
+            catch(RuntimeException|LinkageError ignored){/* no app sensor state exposed */}
+        }
+    }
     private void syncRenderState(){
         if(diagnostic==null)return;
-        boolean active=resumed&&windowFocused&&currentPage==RENDER_PAGE&&!operationBusy()&&!ended;
+        boolean active=resumed&&windowFocused&&currentPage==RENDER_PAGE&&!operationBusy()&&!ended&&thermalGuard.mayRender();
         if(!active||gpuMode){
             if(canvasRunning){diagnostic.stop();canvasRunning=false;}
         }else if(!canvasRunning){
-            diagnostic.resize(logicalResolution);diagnostic.start();canvasRunning=true;
+            diagnostic.setTargetFps(targetFps);diagnostic.resize(logicalResolution);diagnostic.start();canvasRunning=true;
         }
         if(active&&gpuMode){
             if(gpuDiagnostic==null){
                 try{
-                    gpuDiagnostic=new GpuDiagnosticView(this,status->{if(!ended&&gpuMode&&currentPage==RENDER_PAGE)gpuStatus.setText(status);});
-                    gpuDiagnostic.setLogicalHeight(HEIGHT[logicalResolution]);
+                    gpuDiagnostic=new GpuDiagnosticView(this,status->{if(!ended&&gpuMode&&currentPage==RENDER_PAGE&&thermalGuard.mayRender())gpuStatus.setText(status);});
+                    gpuDiagnostic.setTargetFps(targetFps);gpuDiagnostic.setLogicalHeight(HEIGHT[logicalResolution]);
                     gpuPanel.addView(gpuDiagnostic,1,new LinearLayout.LayoutParams(-1,dp(285)));
                 }catch(RuntimeException|LinkageError e){
                     gpuStatus.setText("FAIL - GLES diagnostic creation: "+boundedMessage(e));
@@ -342,7 +460,7 @@ public final class MainActivity extends Activity {
                 }
             }
             if(!gpuResumed){
-                gpuDiagnostic.setLogicalHeight(HEIGHT[logicalResolution]);
+                gpuDiagnostic.setTargetFps(targetFps);gpuDiagnostic.setLogicalHeight(HEIGHT[logicalResolution]);
                 gpuDiagnostic.setActive(true);gpuDiagnostic.onResume();gpuResumed=true;
                 gpuStatus.setText(gpuDiagnostic.getStatus());
             }
@@ -658,19 +776,20 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out){
         out.putInt("page",currentPage);out.putInt("resolution",logicalResolution);
         out.putBoolean("gpu-mode",gpuMode);out.putBoolean("picker-pending",pickerPending);
+        out.putInt("target-fps",targetFps);out.putBoolean("thermal-paused",thermalGuard.paused());
         super.onSaveInstanceState(out);
     }
     @Override protected void onResume(){
-        super.onResume();resumed=true;windowFocused=hasWindowFocus();syncRenderState();
+        super.onResume();resumed=true;windowFocused=hasWindowFocus();startThermalMonitor();updateThermalUi();syncRenderState();
     }
     @Override public void onWindowFocusChanged(boolean focus){
         super.onWindowFocusChanged(focus);windowFocused=focus;syncRenderState();
     }
     @Override protected void onPause(){
-        resumed=false;stopRenderers();super.onPause();
+        resumed=false;stopThermalMonitor();stopRenderers();super.onPause();
     }
     @Override protected void onDestroy(){
-        ended=true;resumed=false;stopRenderers();
+        ended=true;resumed=false;stopThermalMonitor();stopRenderers();
         if(diagnostic!=null)diagnostic.dispose();
         // Allow already submitted atomic storage/report operations to finish;
         // destroyed Activity UI discards the worker callbacks.
@@ -704,7 +823,8 @@ public final class MainActivity extends Activity {
         final float[] touchX=new float[10],touchY=new float[10];
         Bitmap buffer; Canvas surface;
         int res=0,touches=0,count=0,index=0;
-        long lastFrame=0, nextOverlayNs=0, nextProfileUpdateNs=0;boolean active,profileFinishing;
+        long lastFrame=0, nextOverlayNs=0, nextProfileUpdateNs=0;boolean active,profileFinishing,pendingFrame;
+        final FramePacer pacer=new FramePacer(FramePacer.DEFAULT_FPS);
         DiagnosticMetrics profile;
         String profileRunId;
         String overlayTiming="Frame callbacks: waiting",overlayInput="";
@@ -712,6 +832,15 @@ public final class MainActivity extends Activity {
         float axisX,axisY;
         String lastKey="none",bufferError="";
         DiagnosticView(){super(MainActivity.this);setClickable(true);setFocusable(true);}
+        void setTargetFps(int fps){
+            if(pacer.targetFps()==fps)return;
+            if(profile!=null)finishProfile("interrupted","Diagnostic frame cap changed");
+            pacer.setTargetFps(fps);pendingFrame=false;lastFrame=0;count=0;index=0;nextOverlayNs=0;
+            if(active){
+                Choreographer.getInstance().removeFrameCallback(this);
+                Choreographer.getInstance().postFrameCallback(this);
+            }
+        }
         void resize(int value){
             if(value<0||value>=HEIGHT.length)return;
             if(buffer!=null&&res==value)return;
@@ -721,12 +850,16 @@ public final class MainActivity extends Activity {
             catch(OutOfMemoryError|IllegalArgumentException e){bufferError="Buffer allocation failed: "+value;invalidate();return;}
             buffer=next;surface=new Canvas(next);res=value;bufferError="";
             // Let GC reclaim the previous bitmap; the renderer may still hold it.
-            count=0;index=0;lastFrame=0;nextOverlayNs=0;invalidate();
+            count=0;index=0;lastFrame=0;nextOverlayNs=0;pendingFrame=false;invalidate();
         }
-        void start(){if(active)return;active=true;lastFrame=0;count=0;index=0;nextOverlayNs=0;Choreographer.getInstance().postFrameCallback(this);}
+        void start(){
+            if(active||!thermalGuard.mayRender())return;
+            active=true;lastFrame=0;count=0;index=0;nextOverlayNs=0;pendingFrame=false;pacer.reset();
+            Choreographer.getInstance().postFrameCallback(this);
+        }
         void stop(){
             if(profile!=null)finishProfile("interrupted","Activity paused or destroyed");
-            active=false;Choreographer.getInstance().removeFrameCallback(this);lastFrame=0;touches=0;axisX=axisY=0;lastKey="none";
+            active=false;pendingFrame=false;pacer.reset();Choreographer.getInstance().removeFrameCallback(this);lastFrame=0;touches=0;axisX=axisY=0;lastKey="none";
             ui.removeCallbacks(profileDeadline);
         }
         private boolean profileVisible(){
@@ -736,6 +869,10 @@ public final class MainActivity extends Activity {
         }
         void beginProfile(){
             if(profile!=null||profileFinishing)return;
+            if(!thermalGuard.mayRender()){
+                profileStatus.setText("Profile not started: thermal pause latched. Cool device and manually resume diagnostics.");
+                return;
+            }
             if(operationBusy()){
                 profileStatus.setText("Profile not started: wait until the save/storage or native fixture operation finishes.");
                 return;
@@ -745,12 +882,14 @@ public final class MainActivity extends Activity {
                 return;
             }
             long now=SystemClock.elapsedRealtimeNanos();
-            try{profile=new DiagnosticMetrics(now,buffer.getWidth(),buffer.getHeight());}
+            // Do not attribute a queued pre-profile redraw to this run.
+            pendingFrame=false;
+            try{profile=new DiagnosticMetrics(now,buffer.getWidth(),buffer.getHeight(),pacer.targetFps());}
             catch(OutOfMemoryError|IllegalArgumentException e){profileStatus.setText("FAIL - bounded profile allocation: "+e);return;}
             profileRunId=UUID.randomUUID().toString();Log.i("PS2Kit","PROFILE_RUN_BEGIN id="+profileRunId);
             profileStart.setEnabled(false);profileCancel.setEnabled(true);
             nextProfileUpdateNs=now;
-            profileStatus.setText("RUNNING 0 / 900 s | Previous saved profile remains until this run is saved. Keep the Canvas visible.");
+            profileStatus.setText("RUNNING 0 / 900 s | "+pacer.targetFps()+" FPS cap | Previous saved profile remains until this run is saved. Keep the Canvas visible.");
             ui.removeCallbacks(profileDeadline);ui.postDelayed(profileDeadline,DiagnosticMetrics.TARGET_NS/1_000_000L);
         }
         private void checkProfileDeadline(){
@@ -785,13 +924,13 @@ public final class MainActivity extends Activity {
                     final String message=result;
                     ui.post(()->{
                         profileFinishing=false;
-                        if(!ended){profileStatus.setText(message);profileStart.setEnabled(true);}
+                        if(!ended){profileStatus.setText(message);updateThermalUi();}
                     });
                 });
             }catch(RuntimeException e){
                 Log.i("PS2Kit","PROFILE_RUN_END id="+runId+" status=report_failed");
                 profileFinishing=false;profileStatus.setText("FAIL - profile worker unavailable: "+e);
-                if(!ended)profileStart.setEnabled(true);
+                if(!ended)updateThermalUi();
             }
         }
         void recordInput(long eventUptimeMs){
@@ -806,15 +945,22 @@ public final class MainActivity extends Activity {
             running.callback(now);
             if(now>=nextProfileUpdateNs){
                 nextProfileUpdateNs=now+1_000_000_000L;
-                profileStatus.setText(String.format(Locale.US,"RUNNING %d / 900 s | %,d callbacks, %,d draw invocations",
-                    running.elapsedNs(now)/1_000_000_000L,running.callbackCount(),running.drawCount()));
+                profileStatus.setText(String.format(Locale.US,"RUNNING %d / 900 s | %d FPS cap | %,d paced callbacks, %,d diagnostic draws",
+                    running.elapsedNs(now)/1_000_000_000L,pacer.targetFps(),running.callbackCount(),running.drawCount()));
             }
         }
         void dispose(){stop();if(buffer!=null){buffer=null;surface=null;}}
         @Override public void doFrame(long time){
-            if(!active)return;
-            if(lastFrame>0&&time>lastFrame){intervals[index]=time-lastFrame;index=(index+1)%intervals.length;count=Math.min(count+1,intervals.length);}
-            lastFrame=time;sampleProfileCallback(SystemClock.elapsedRealtimeNanos());invalidate();Choreographer.getInstance().postFrameCallback(this);
+            if(!active||!thermalGuard.mayRender())return;
+            long now=SystemClock.elapsedRealtimeNanos();
+            if(pacer.accept(now)){
+                if(lastFrame>0&&now>lastFrame){intervals[index]=now-lastFrame;index=(index+1)%intervals.length;count=Math.min(count+1,intervals.length);}
+                lastFrame=now;sampleProfileCallback(now);pendingFrame=true;invalidate();
+            }
+            // At most one next callback, delayed toward the next deadline.
+            // Early/skipped vsyncs never update geometry or metrics.
+            if(active&&thermalGuard.mayRender())
+                Choreographer.getInstance().postFrameCallbackDelayed(this,pacer.delayMillis(SystemClock.elapsedRealtimeNanos()));
         }
         void geometry(){
             int w=buffer.getWidth(),h=buffer.getHeight();surface.drawColor(Color.rgb(8,16,27));
@@ -831,20 +977,26 @@ public final class MainActivity extends Activity {
             if(now>=nextOverlayNs){
                 nextOverlayNs=now+250_000_000L;
                 double total=0,max=0;for(int i=0;i<count;i++){double ms=intervals[i]/1_000_000d;total+=ms;max=Math.max(max,ms);}
-                overlayTiming=count==0?"Frame callbacks: waiting":String.format(Locale.US,"Callback interval avg %.1f ms, max %.1f ms (%d)",total/count,max,count);
+                overlayTiming=count==0?"Paced callbacks: waiting":String.format(Locale.US,"%d FPS cap | Callback avg %.1f ms, max %.1f ms (%d)",pacer.targetFps(),total/count,max,count);
                 overlayInput=String.format(Locale.US,"Touch %d  |  Axis %.2f %.2f  |  %s",touches,axisX,axisY,lastKey);
             }
             surface.drawText(overlayTiming,w*0.04f,h*0.92f,paint);
             surface.drawText(overlayInput,w*0.04f,h*0.98f,paint);
         }
         @Override protected void onDraw(Canvas c){
-            DiagnosticMetrics sampled=profile;
+            // Layout/system redraws can occur outside our pacing loop.
+            // Reblit the cached buffer but do not do geometry or report an
+            // extra diagnostic draw. Coalesced callbacks never become draws
+            // until this actual onDraw consumes the pending frame.
+            boolean pacedDraw=active&&pendingFrame&&thermalGuard.mayRender()&&buffer!=null;
+            pendingFrame=false;
+            DiagnosticMetrics sampled=pacedDraw?profile:null;
             long begin=sampled==null?0:SystemClock.elapsedRealtimeNanos();
             if(sampled!=null)sampled.drawStarted(begin,SystemClock.uptimeMillis());
             try{
                 super.onDraw(c);c.drawColor(Color.BLACK);
                 if(buffer==null){paint.setColor(FG);paint.setTextSize(dp(14));c.drawText("Buffer unavailable",dp(10),dp(25),paint);return;}
-                geometry();
+                if(pacedDraw)geometry();
                 float scale=Math.min(getWidth()/(float)buffer.getWidth(),getHeight()/(float)buffer.getHeight());
                 float w=buffer.getWidth()*scale,h=buffer.getHeight()*scale;
                 dst.set((getWidth()-w)/2,(getHeight()-h)/2,(getWidth()+w)/2,(getHeight()+h)/2);

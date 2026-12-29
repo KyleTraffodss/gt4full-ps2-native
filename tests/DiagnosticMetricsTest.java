@@ -44,6 +44,8 @@ public final class DiagnosticMetricsTest {
         require(m.toJson().equals(json),"post-finish mutation");
         require(field(json,"status").equals("\"timer_completed\""),"timer outcome");
         equalsNumber(json,"elapsed_ms",100);equalsNumber(json,"target_ms",100);
+        equalsNumber(json,"target_fps",30);
+        require(json.contains("accepted paced callbacks"),"counter scope is explicit");
         equalsNumber(json,"callback_count",4);equalsNumber(json,"draw_count",4);
         equalsNumber(json,"input_events",3);equalsNumber(json,"input_coalesced",1);
         equalsNumber(json,"input_invalid_timestamps",1);equalsNumber(json,"input_undrawn_at_end",1);
@@ -96,6 +98,18 @@ public final class DiagnosticMetricsTest {
         equalsNumber(z,"callback_count",0);equalsNumber(z,"draw_count",1);
         equalsNumber(object(z,"latest_input_to_draw_begin_ms"),"median",0);
         equalsNumber(object(z,"draw_work_elapsed_ms"),"median",0);
+        DiagnosticMetrics hot=new DiagnosticMetrics(0,854,480,100*MS,3,60);
+        hot.callback(10*MS);hot.drawStarted(11*MS,11);hot.drawFinished(11*MS,12*MS);
+        hot.finish(20*MS,"interrupted","Thermal guard: Android status SEVERE (3)");
+        String h=hot.toJson();
+        equalsNumber(h,"target_fps",60);equalsNumber(h,"elapsed_ms",20);
+        require(field(h,"status").equals("\"interrupted\""),"thermal stop is not completion");
+        require(h.contains("Thermal guard: Android status SEVERE (3)"),"exact thermal stop reason");
+        require(field(h,"presentation_fps").equals("null"),"no presentation metric promoted");
+        require(hot.summaryText().contains("60 FPS app cap"),"summary records actual cap");
+        boolean invalidCap=false;
+        try{new DiagnosticMetrics(0,854,480,100*MS,3,120);}catch(IllegalArgumentException expected){invalidCap=true;}
+        require(invalidCap,"unbounded cap rejected");
         System.out.println("PASS DiagnosticMetrics: exact interval/draw/input metrics, coalescing, bounded deterministic sampling, deadline, cancellation, interrupted/null and immutable post-finish results (synthetic clocks only)");
     }
 }

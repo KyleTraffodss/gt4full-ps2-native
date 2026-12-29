@@ -27,8 +27,10 @@ $fixtureBuilder=Join-Path $root 'tools\build_aot_fixture.py'
 $translator=Join-Path $root 'tools\aot_translate.py'
 $fixtures=Join-Path $root 'fixtures\aot'
 $bridge=Join-Path $root 'android\native\jni_bridge.cpp'
+$gpuTimer=Join-Path $root 'android\native\gpu_timer.cpp'
+$gpuTimerRing=Join-Path $root 'android\native\gpu_timer_ring.h'
 $pack=Join-Path $root 'scripts\package_apk.py'
-foreach($path in @($jar,$clang,$readelf,$objdump,$javac,$keytool,$jarTool,$aapt,$d8,$zipalign,$signer,$manifest,$fixtureBuilder,$translator,$bridge,$pack)) {
+foreach($path in @($jar,$clang,$readelf,$objdump,$javac,$keytool,$jarTool,$aapt,$d8,$zipalign,$signer,$manifest,$fixtureBuilder,$translator,$bridge,$gpuTimer,$gpuTimerRing,$pack)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {throw "Missing required file: $path"}
 }
 $javaSrc=@(Get-ChildItem -LiteralPath (Join-Path $app 'java') -Recurse -File -Filter '*.java' | Sort-Object FullName | ForEach-Object FullName)
@@ -49,7 +51,7 @@ $androidNs='http://schemas.android.com/apk/res/android'
 $versionCode=$manifestXml.manifest.GetAttribute('versionCode',$androidNs)
 $versionName=$manifestXml.manifest.GetAttribute('versionName',$androidNs)
 if($manifestXml.manifest.package -ne 'org.dot.ps2kit' -or $versionCode -notmatch '^[1-9][0-9]*$' -or $versionName -notmatch '^[A-Za-z0-9._-]+$'){throw 'Explicit normal package/versionCode/versionName required in AndroidManifest.xml'}
-$sourcePaths=@($manifest,$bridge,$fixtureBuilder,$translator,(Join-Path $PSScriptRoot 'build-android.ps1'),$pack)+$javaSrc+@(Get-ChildItem -LiteralPath $fixtures -File -Filter '*.json' | Sort-Object FullName | ForEach-Object FullName)+@(Get-ChildItem -LiteralPath (Join-Path $root 'runtime') -Recurse -File | Sort-Object FullName | ForEach-Object FullName)
+$sourcePaths=@($manifest,$bridge,$gpuTimer,$gpuTimerRing,$fixtureBuilder,$translator,(Join-Path $PSScriptRoot 'build-android.ps1'),$pack)+$javaSrc+@(Get-ChildItem -LiteralPath $fixtures -File -Filter '*.json' | Sort-Object FullName | ForEach-Object FullName)+@(Get-ChildItem -LiteralPath (Join-Path $root 'runtime') -Recurse -File | Sort-Object FullName | ForEach-Object FullName)
 $resDir=Join-Path $app 'res'
 if(Test-Path -LiteralPath $resDir -PathType Container){$sourcePaths+=@(Get-ChildItem -LiteralPath $resDir -Recurse -File | Sort-Object FullName | ForEach-Object FullName)}
 $sourceHashes=$sourcePaths | Sort-Object -Unique | ForEach-Object { [PSCustomObject]@{path=$_.Substring($root.Length+1).Replace('\','/'); sha256=(Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash} }
@@ -65,7 +67,7 @@ $translation=Get-Content -LiteralPath (Join-Path $generatedDir 'translation_mani
 if((Get-FileHash -LiteralPath $generated -Algorithm SHA256).Hash -ne $translation.cpp_sha256){throw 'Generated source SHA mismatch'}
 "Generated C++ SHA256=$($translation.cpp_sha256)" | Add-Content -LiteralPath $log
 $lib=Join-Path $out 'libps2kit.so'
-Run $clang @('--target=aarch64-linux-android28','-std=c++17','-O2','-shared','-fPIC','-fno-omit-frame-pointer',('-ffile-prefix-map='+$root+'=.'),('-ffile-prefix-map='+$out+'=./build'),'-static-libstdc++','-Wl,--no-undefined','-Wl,-z,max-page-size=16384','-o',$lib,'-I',(Split-Path -Parent $generated),'-I',(Join-Path $root 'runtime'),$bridge,$generated,'-llog','-landroid','-lEGL','-lGLESv2')
+Run $clang @('--target=aarch64-linux-android28','-std=c++17','-O2','-shared','-fPIC','-fno-omit-frame-pointer',('-ffile-prefix-map='+$root+'=.'),('-ffile-prefix-map='+$out+'=./build'),'-static-libstdc++','-Wl,--no-undefined','-Wl,-z,max-page-size=16384','-o',$lib,'-I',(Split-Path -Parent $generated),'-I',(Join-Path $root 'runtime'),$bridge,$gpuTimer,$generated,'-llog','-landroid','-lEGL','-lGLESv2')
 $elfHeader=@(& $readelf '-h' $lib 2>&1)
 $elfHeader | Add-Content -LiteralPath $log
 if($LASTEXITCODE -ne 0 -or ($elfHeader -join ' ') -notmatch 'Machine:\s+AArch64' -or ($elfHeader -join ' ') -notmatch 'Class:\s+ELF64'){throw 'Expected ELF64 AArch64 native library'}

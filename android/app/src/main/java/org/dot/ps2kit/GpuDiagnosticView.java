@@ -29,13 +29,23 @@ public final class GpuDiagnosticView extends GLSurfaceView {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Listener listener;
     private final Object statusLock = new Object();
-    private volatile Request request = new Request(false, 480);
+    private volatile Request request = new Request(false, 480, 30);
+    private Request scheduledOwner;
+    private final Runnable nextFrame = () -> {
+        synchronized (statusLock) {
+            if (scheduledOwner != request || !request.active) return;
+            scheduledOwner = null;
+            requestRender();
+        }
+    };
     private volatile String status = "GPU diagnostic inactive (no GL capability or frame measurement yet).";
 
     private static final class Request {
         final boolean active;
-        final int height;
-        Request(boolean active, int height) { this.active = active; this.height = height; }
+        final int height, targetFps;
+        Request(boolean active, int height, int targetFps) {
+            this.active = active; this.height = height; this.targetFps = targetFps;
+        }
     }
 
     public GpuDiagnosticView(Context context, Listener listener) {
@@ -54,7 +64,7 @@ public final class GpuDiagnosticView extends GLSurfaceView {
         logicalWidth(height); // validate before changing any state
         Request old = request;
         if (old.height == height) return;
-        applyRequest(new Request(old.active, height));
+        applyRequest(new Request(old.active, height, old.targetFps));
     }
 
     /**
@@ -65,7 +75,16 @@ public final class GpuDiagnosticView extends GLSurfaceView {
         requireMainThread();
         Request old = request;
         if (old.active == active) return;
-        applyRequest(new Request(active, old.height));
+        applyRequest(new Request(active, old.height, old.targetFps));
+    }
+
+    /** UI-thread requested GL draw cap. Does not change the display refresh rate. */
+    public void setTargetFps(int targetFps) {
+        requireMainThread();
+        if (targetFps != 30 && targetFps != 60) throw new IllegalArgumentException("Expected 30 or 60 FPS cap");
+        Request old = request;
+        if (old.targetFps == targetFps) return;
+        applyRequest(new Request(old.active, old.height, targetFps));
     }
 
     public String getStatus() { return status; }
@@ -78,14 +97,29 @@ public final class GpuDiagnosticView extends GLSurfaceView {
     private void applyRequest(Request next) {
         synchronized (statusLock) {
             request = next;
+            scheduledOwner = null;
+            ui.removeCallbacks(nextFrame);
             status = next.active
                     ? "Requested " + logicalWidth(next.height) + "x" + next.height
                         + " logical GLES2 target; waiting for actual framebuffer verification."
                     : "GPU diagnostic inactive; timing window stopped.";
         }
-        setRenderMode(next.active ? RENDERMODE_CONTINUOUSLY : RENDERMODE_WHEN_DIRTY);
+        // Keep WHEN_DIRTY even while active. Only successful frames schedule the next request.
         requestRender();
         if (listener != null && next.active) listener.onGpuStatus(status);
+    }
+
+    private void scheduleFrame(Request owner, long arrivalNs) {
+        final long intervalNs = (1_000_000_000L + owner.targetFps - 1) / owner.targetFps;
+        final long remaining = Math.max(0, intervalNs -
+                (SystemClock.elapsedRealtimeNanos() - arrivalNs));
+        final long delayMs = (remaining + 999_999L) / 1_000_000L;
+        synchronized (statusLock) {
+            if (request != owner || !owner.active) return;
+            ui.removeCallbacks(nextFrame);
+            scheduledOwner = owner;
+            ui.postDelayed(nextFrame, delayMs);
+        }
     }
 
     private static int logicalWidth(int height) {
@@ -102,11 +136,15 @@ public final class GpuDiagnosticView extends GLSurfaceView {
         synchronized (statusLock) {
             if (request != owner || !owner.active) return;
             status = message;
+            if (failed) {
+                scheduledOwner = null;
+                ui.removeCallbacks(nextFrame);
+            }
         }
         ui.post(() -> {
             if (request != owner || !owner.active || !status.equals(message)) return;
-            // Terminal error stops the continuous loop until explicit mode/size change.
-            if (failed) setRenderMode(RENDERMODE_WHEN_DIRTY);
+            // Terminal error stops the controlled request loop until explicit mode/size change.
+            // scheduleFrame is called only after successful rendering.
             if (listener != null) listener.onGpuStatus(message);
         });
     }
@@ -155,6 +193,7 @@ public final class GpuDiagnosticView extends GLSurfaceView {
                 -1f, 1f,0f,1f, 1f, 1f,1f,1f);
 
         private final GpuFrameStats stats = new GpuFrameStats();
+        private final GpuTimer gpuTimer = new GpuTimer();
         private Request seen, failure;
         private int surfaceW, surfaceH, maxTex, maxViewportW, maxViewportH;
         private int sceneProgram, blitProgram;
@@ -173,6 +212,7 @@ public final class GpuDiagnosticView extends GLSurfaceView {
             fboWidth = fboHeight = 0;
             surfaceW = surfaceH = 0;
             glIdentified = false;
+            gpuTimer.contextCreated();
             seen = failure = null;
             resetTiming();
         }
@@ -185,6 +225,7 @@ public final class GpuDiagnosticView extends GLSurfaceView {
 
         private void resetTiming() {
             stats.reset();
+            gpuTimer.resetWindow();
             animationOrigin = lastStatusNs = 0;
             setupMs = 0;
         }
@@ -200,6 +241,7 @@ public final class GpuDiagnosticView extends GLSurfaceView {
                 // An optional dirty frame can release the FBO before the framework pauses.
                 // If pause occurs first, the non-preserved EGL context releases those resources.
                 try {
+                    gpuTimer.close();
                     releaseFramebuffer();
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
                     GLES20.glClearColor(0.025f,0.035f,0.055f,1f);
@@ -221,11 +263,23 @@ public final class GpuDiagnosticView extends GLSurfaceView {
                 }
                 updateOutputViewport();
                 if (animationOrigin == 0) animationOrigin = arrivalNs;
-                long begin = SystemClock.elapsedRealtimeNanos();
-                drawScene(arrivalNs);
-                drawBlit();
-                checkGl("scene and blit submission");
-                long end = SystemClock.elapsedRealtimeNanos();
+                gpuTimer.init(timerQueryAdvertised);
+                gpuTimer.poll(); // available old queries only, never wait for this frame
+                final boolean timing = gpuTimer.begin();
+                boolean submitted = false;
+                final long begin = SystemClock.elapsedRealtimeNanos();
+                long end;
+                try {
+                    drawScene(arrivalNs);
+                    drawBlit();
+                    checkGl("scene and blit submission");
+                    end = SystemClock.elapsedRealtimeNanos();
+                    submitted = true;
+                } finally {
+                    // Never include a failed draw, and keep query API CPU overhead
+                    // outside the separately reported scene/blit submission duration.
+                    if (timing) gpuTimer.end(submitted);
+                }
 
                 // CPU wall sampling starts after shader/FBO setup. GLSurfaceView swaps after return.
                 // Only completed submissions enter the bounded interval and work windows.
@@ -235,10 +289,12 @@ public final class GpuDiagnosticView extends GLSurfaceView {
                     lastStatusNs = end;
                     publish(desired, statusText(), false);
                 }
+                scheduleFrame(desired, arrivalNs);
             } catch (RuntimeException e) {
                 failure = desired;
                 // Best-effort safe cleanup/error background in this render context.
                 try {
+                    gpuTimer.close();
                     releaseFramebuffer();
                     releasePrograms();
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
@@ -396,14 +452,15 @@ public final class GpuDiagnosticView extends GLSurfaceView {
                     "FBO: %dx%d RGBA, COMPLETE | surface: %dx%d | letterbox: %dx%d\n" +
                     "GL limits: texture %d, viewport %dx%d | setup %.1f ms | %,d successful frames\n" +
                     "CPU draw-arrival: %s\nCPU scene/blit submission work: %s\n" +
-                    "GL_EXT_disjoint_timer_query: %s; GPU elapsed NOT MEASURED\n" +
-                    "Recent up to %d samples, excludes EGL swap/presentation; no game FPS.",
+                    "GL_EXT_disjoint_timer_query: %s\n%s\n" +
+                    "Requested draw cap: %d/s (controlled requests; not display Hz)\n" +
+                    "Recent up to %d samples; EGL swap/presentation NOT_MEASURED; no game FPS.",
                     vendor,rendererName,version,glslVersion,
                     fboWidth,fboHeight,surfaceW,surfaceH,outputW,outputH,
                     maxTex,maxViewportW,maxViewportH,setupMs,stats.frames(),
                     stats.arrivalSummary().arrivalText(),stats.workSummary().durationText(),
-                    timerQueryAdvertised ? "advertised (query API not exercised)" : "not advertised",
-                    GpuFrameStats.DEFAULT_CAPACITY);
+                    timerQueryAdvertised ? "advertised" : "not advertised",
+                    gpuTimer.statusText(), seen.targetFps, GpuFrameStats.DEFAULT_CAPACITY);
         }
 
         private void releaseFramebuffer() {
